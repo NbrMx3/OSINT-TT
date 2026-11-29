@@ -2,6 +2,7 @@ import { JobStatus, InvestigationStatus, Prisma } from "@prisma/client";
 import { Job, Queue, Worker } from "bullmq";
 import { env } from "../config/env";
 import { prisma } from "../config/prisma";
+import { captureException, logger, sendAlert } from "./observabilityService";
 
 const queueName = "investigations";
 const deadLetterQueueName = "investigations-dead-letter";
@@ -56,11 +57,20 @@ export function startInvestigationWorker(): Worker<{ jobId: string }> {
   });
   worker.on("failed", (job, error) => {
     if (!job || job.attemptsMade < (job.opts.attempts ?? 1)) return;
+    void sendAlert("investigation_job_failed", "Investigation job exhausted its retries", {
+      jobId: job.id,
+      investigationId: job.data.jobId,
+    });
     void moveToDeadLetter(job, error).catch((failure: unknown) => {
-      console.error("Unable to record investigation in dead-letter queue", failure);
+      logger.error({ err: failure, jobId: job.id }, "Unable to record investigation in dead-letter queue");
+      captureException(failure);
     });
   });
-  worker.on("error", (error) => console.error("Investigation worker error", error));
+  worker.on("error", (error) => {
+    logger.error({ err: error }, "Investigation worker error");
+    captureException(error);
+    void sendAlert("investigation_worker_error", "Investigation worker reported an error", { errorName: error.name });
+  });
   return worker;
 }
 

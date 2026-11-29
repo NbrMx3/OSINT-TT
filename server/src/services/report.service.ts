@@ -4,6 +4,7 @@ import { prisma } from "../config/prisma";
 import { AppError } from "../utils/appError";
 import { assertNotOnLegalHold, assertTenantExportsEnabled, getGovernancePolicy } from "./governanceService";
 import { maskPiiInData } from "../utils/piiMasking";
+import { captureException, logger } from "./observabilityService";
 
 type ReportFilters = { search?: string; status?: ReportStatus; investigationId?: string };
 
@@ -82,7 +83,10 @@ export async function runDueReportSchedules(): Promise<number> {
     try {
       await generateReport({ tenantId: schedule.tenantId, authorId: schedule.createdById, investigationId: schedule.investigationId, title: schedule.titleTemplate?.trim() || undefined, template: schedule.template as "STANDARD" | "EXECUTIVE" | "TECHNICAL", branding: record(schedule.branding) });
       await prisma.reportSchedule.update({ where: { id: schedule.id }, data: { lastRunAt: new Date(), nextRunAt: nextScheduleDate(schedule.frequency, new Date()) } });
-    } catch (error) { console.error("Scheduled report generation failed", schedule.id, error); }
+    } catch (error) {
+      logger.error({ err: error, scheduleId: schedule.id }, "Scheduled report generation failed");
+      captureException(error);
+    }
   }
   return due.length;
 }

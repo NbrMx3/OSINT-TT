@@ -52,6 +52,13 @@ const clientOrigins = (process.env.CLIENT_ORIGIN ?? "http://localhost:5173")
   .filter(Boolean);
 const configuredApiUrl = process.env.API_PUBLIC_URL ?? "http://localhost:5000";
 const requestTimeoutMs = Number.parseInt(process.env.REQUEST_TIMEOUT_MS ?? "15000", 10);
+const logLevel = process.env.LOG_LEVEL ?? "info";
+const sentryDsn = process.env.SENTRY_DSN?.trim() || undefined;
+const sentryTracesSampleRate = Number.parseFloat(process.env.SENTRY_TRACES_SAMPLE_RATE ?? "0.1");
+const metricsToken = process.env.METRICS_TOKEN?.trim() || undefined;
+const alertWebhookUrl = process.env.ALERT_WEBHOOK_URL?.trim() || undefined;
+const alertErrorThreshold = Number.parseInt(process.env.ALERT_ERROR_THRESHOLD ?? "10", 10);
+const alertCooldownMs = Number.parseInt(process.env.ALERT_COOLDOWN_MS ?? "300000", 10);
 
 if (!clientOrigins.length || clientOrigins.some((origin) => !/^https?:\/\/[^/]+$/i.test(origin))) {
   throw new Error("CLIENT_ORIGIN must contain one or more comma-separated HTTP(S) origins");
@@ -76,6 +83,50 @@ if (!Number.isInteger(requestTimeoutMs) || requestTimeoutMs < 1000 || requestTim
   throw new Error("REQUEST_TIMEOUT_MS must be between 1000 and 120000");
 }
 
+if (!["fatal", "error", "warn", "info", "debug", "trace", "silent"].includes(logLevel)) {
+  throw new Error("LOG_LEVEL must be fatal, error, warn, info, debug, trace, or silent");
+}
+
+if (!Number.isFinite(sentryTracesSampleRate) || sentryTracesSampleRate < 0 || sentryTracesSampleRate > 1) {
+  throw new Error("SENTRY_TRACES_SAMPLE_RATE must be a number between 0 and 1");
+}
+
+if (sentryDsn) {
+  let parsedSentryDsn: URL;
+  try {
+    parsedSentryDsn = new URL(sentryDsn);
+  } catch {
+    throw new Error("SENTRY_DSN must be a valid Sentry URL");
+  }
+  if (!["http:", "https:"].includes(parsedSentryDsn.protocol) || (process.env.NODE_ENV === "production" && parsedSentryDsn.protocol !== "https:")) {
+    throw new Error("SENTRY_DSN must use HTTPS in production");
+  }
+}
+
+if (metricsToken && metricsToken.length < 32) {
+  throw new Error("METRICS_TOKEN must be at least 32 characters when configured");
+}
+
+if (alertWebhookUrl) {
+  let parsedAlertWebhookUrl: URL;
+  try {
+    parsedAlertWebhookUrl = new URL(alertWebhookUrl);
+  } catch {
+    throw new Error("ALERT_WEBHOOK_URL must be a valid URL");
+  }
+  if (!["http:", "https:"].includes(parsedAlertWebhookUrl.protocol) || parsedAlertWebhookUrl.username || parsedAlertWebhookUrl.password || (process.env.NODE_ENV === "production" && parsedAlertWebhookUrl.protocol !== "https:")) {
+    throw new Error("ALERT_WEBHOOK_URL must use HTTPS in production and must not contain credentials");
+  }
+}
+
+if (!Number.isInteger(alertErrorThreshold) || alertErrorThreshold < 1 || alertErrorThreshold > 1000) {
+  throw new Error("ALERT_ERROR_THRESHOLD must be an integer between 1 and 1000");
+}
+
+if (!Number.isInteger(alertCooldownMs) || alertCooldownMs < 30_000 || alertCooldownMs > 86_400_000) {
+  throw new Error("ALERT_COOLDOWN_MS must be between 30000 and 86400000");
+}
+
 export const env = {
   nodeEnv: process.env.NODE_ENV ?? "development",
   port,
@@ -88,4 +139,11 @@ export const env = {
   bcryptRounds,
   encryptionKey,
   requestTimeoutMs,
+  logLevel,
+  sentryDsn,
+  sentryTracesSampleRate,
+  metricsToken,
+  alertWebhookUrl,
+  alertErrorThreshold,
+  alertCooldownMs,
 };
