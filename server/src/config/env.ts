@@ -12,6 +12,22 @@ if (!databaseUrl) {
   throw new Error("DATABASE_URL is required");
 }
 
+const redisUrl = process.env.REDIS_URL;
+
+if (!redisUrl) {
+  throw new Error("REDIS_URL is required");
+}
+
+let parsedRedisUrl: URL;
+try {
+  parsedRedisUrl = new URL(redisUrl);
+} catch {
+  throw new Error("REDIS_URL must be a valid Redis or TLS-enabled Redis URL");
+}
+
+if (!["redis:", "rediss:"].includes(parsedRedisUrl.protocol) || !parsedRedisUrl.hostname || (parsedRedisUrl.pathname.length > 1 && !/^\/\d+$/.test(parsedRedisUrl.pathname))) {
+  throw new Error("REDIS_URL must use redis:// or rediss:// and an optional numeric database path");
+}
 const jwtSecret = process.env.JWT_SECRET;
 
 if (!jwtSecret || jwtSecret.length < 32) {
@@ -71,6 +87,7 @@ export const env = {
   clientOrigins,
   apiPublicUrl: apiPublicUrl.origin,
   databaseUrl,
+  redisUrl,
   jwtSecret,
   jwtExpiresIn: process.env.JWT_EXPIRES_IN ?? "1d",
   bcryptRounds,

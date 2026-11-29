@@ -24,7 +24,7 @@ cd ..\server
 npm install
 ```
 
-The server reads `PORT`, `CLIENT_ORIGIN`, `API_PUBLIC_URL`, and `DATABASE_URL` from `server/.env`. Copy `server/.env.example` to `server/.env`, then replace the placeholder `DATABASE_URL` with your Neon connection string. Never commit `server/.env`.
+The server reads `PORT`, `CLIENT_ORIGIN`, `API_PUBLIC_URL`, `DATABASE_URL`, and `REDIS_URL` from `server/.env`. Copy `server/.env.example` to `server/.env`, then replace the placeholder `DATABASE_URL` with your Neon connection string and run a Redis-compatible service for `REDIS_URL`. Never commit `server/.env`.
 
 `CLIENT_ORIGIN` accepts a comma-separated allowlist of exact browser origins. `API_PUBLIC_URL` must be the API's public origin and is used to build SSO callback and SAML metadata URLs; production requires HTTPS. `REQUEST_TIMEOUT_MS` bounds incoming requests (1-120 seconds), and `DATA_RETENTION_DAYS` controls automatic deletion of expired social intelligence records. In production, use HTTPS origins, a high-entropy `JWT_SECRET`, a random 64-character hexadecimal `ENCRYPTION_KEY`, and `NODE_ENV=production`.
 
@@ -42,7 +42,7 @@ The login screen discovers configured SSO providers by workspace slug. SCIM 2.0 
 
 Workspace RBAC is permission-based: `VIEW_WORKSPACE`, `COLLECT_INTELLIGENCE`, `EXPORT_REPORTS`, `DELETE_DATA`, `MANAGE_USERS`, and `MANAGE_SYSTEM` are seeded for the four tenant roles. Users with `MANAGE_USERS` can invite or revoke tenant invitations at `/users`; invitees accept a seven-day link at `/invite/:token`. After applying migrations, rerun `npm run db:seed` so existing roles receive their permission mappings.
 
-Phase 4 adds tenant-scoped investigation CRUD, target and module selection, persisted lifecycle status, asynchronous job progress with retry/cancel handling, analyst notes, audit history, saved execution summaries, and explicit empty results until real intelligence modules write findings. Investigation endpoints are under `/api/investigations`.
+Phase 4 adds tenant-scoped investigation CRUD, target and module selection, persisted lifecycle status, asynchronous job progress with retry/cancel handling, analyst notes, audit history, saved execution summaries, and explicit empty results until real intelligence modules write findings. Investigation jobs use Redis and BullMQ with a separate worker process, up to three exponential-backoff attempts, queue-wide rate limiting, delayed scheduling, and a dead-letter queue. Start or schedule an investigation with `POST /api/investigations/:id/start` and an optional `{ "delaySeconds": 3600 }` body (maximum 30 days). Failed terminal jobs are retained in the dead-letter queue and can be listed by tenant administrators with `GET /api/investigations/dead-letters`; retry an investigation through its existing retry endpoint. Run the API and worker separately in development (`npm run dev` and `npm run build && npm run worker` from `server/`). Configure `REDIS_URL` for both services in production. Investigation endpoints are under `/api/investigations`.
 
 Phase 5 adds the tenant-scoped Domain Intelligence Engine. `POST /api/domain/intelligence` validates a public domain and collects RDAP registration data, DNS records (A, AAAA, MX, TXT, NS, CNAME, and DNSSEC), certificate-transparency records from crt.sh, public website metadata, associated IP addresses, and reputation from configured VirusTotal credentials. Results and available-source evidence are persisted in PostgreSQL through Prisma. `GET /api/domain/history` lists saved collections and `GET /api/domain/results/:id` retrieves a result. Every collector has a timeout and source reference; unavailable records are returned as unavailable and are never fabricated.
 
@@ -62,7 +62,7 @@ Store provider credentials using the authenticated `POST /api/configurations` en
 
 ## Production deployment
 
-Build the API with `npm run build` in `server/`, apply migrations with `npm run db:migrate:deploy`, and start it with `npm start`. Render should run the migration command during deploy and expose `GET /api/health` as its health check. Set `DATABASE_URL` to the Neon pooled connection string and configure the production `CLIENT_ORIGIN` to the Vercel deployment origin. Build the client with `npm run build` in `client/` and set `VITE_API_URL` only when the API is hosted on a different origin; same-origin deployments use the Vite `/api` proxy during development.
+Build the API with `npm run build` in `server/`, apply migrations with `npm run db:migrate:deploy`, and start it with `npm start`. Run `npm run worker` as a separate background service using the same database and Redis credentials; the Render blueprint defines both the API and worker, and requires a protected `REDIS_URL` on each. `GET /api/health` checks both PostgreSQL and Redis. Set `DATABASE_URL` to the Neon pooled connection string and configure the production `CLIENT_ORIGIN` to the Vercel deployment origin. Build the client with `npm run build` in `client/` and set `VITE_API_URL` only when the API is hosted on a different origin; same-origin deployments use the Vite `/api` proxy during development.
 
 ## Development
 
