@@ -144,6 +144,8 @@ model Tenant {
   savedDashboards   SavedDashboard[]
   identityProviders IdentityProvider[]
   scimCredential    ScimCredential?
+  governancePolicy  TenantGovernancePolicy?
+  legalHolds        LegalHold[]
 }
 
 model Role {
@@ -204,6 +206,7 @@ model User {
   savedDashboards       SavedDashboard[]
   activityLogs          ActivityLog[]
   apiConfigurations     ApiConfiguration[] @relation("ApiConfigurationOwner")
+  legalHoldsCreated     LegalHold[]      @relation("LegalHoldCreator")
   sessions              UserSession[]
   sentInvitations       UserInvitation[] @relation("InvitationSender")
   savedSearches         SavedSearch[]
@@ -359,6 +362,7 @@ model Investigation {
   reportSchedules ReportSchedule[]
   activityLogs   ActivityLog[]
   jobs           InvestigationJob[]
+  legalHolds     LegalHold[]
   domainResults  DomainIntelligenceResult[]
   ipResults      IpIntelligenceResult[]
   emailResults   EmailIntelligenceResult[]
@@ -795,6 +799,34 @@ model ActivityLog {
   @@index([tenantId, createdAt])
   @@index([investigationId])
   @@index([chainIndex])
+}
+
+model TenantGovernancePolicy {
+  id                 String   @id @default(cuid())
+  tenantId           String   @unique
+  dataRetentionDays  Int      @default(30)
+  auditRetentionDays Int      @default(365)
+  exportsEnabled     Boolean  @default(true)
+  maskPiiInExports   Boolean  @default(true)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  tenant             Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+}
+
+model LegalHold {
+  id             String         @id @default(cuid())
+  tenantId       String
+  investigationId String?
+  createdById    String?
+  reason         String
+  reference      String?
+  createdAt      DateTime       @default(now())
+  releasedAt     DateTime?
+  tenant         Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  investigation  Investigation? @relation(fields: [investigationId], references: [id], onDelete: Cascade)
+  createdBy      User?          @relation("LegalHoldCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  @@index([tenantId, releasedAt])
+  @@index([investigationId, releasedAt])
 }
 
 model ApiConfiguration {

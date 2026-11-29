@@ -1,25 +1,19 @@
 import app from "./app";
 import { verifyDatabaseConnection } from "./config/database";
-import { env } from "./config/env";
 import { prisma } from "./config/prisma";
 import { runDueReportSchedules } from "./services/report.service";
 import { closeInvestigationQueues, getInvestigationQueueHealth } from "./services/investigationJobService";
 import { pool } from "./config/database";
-
-async function purgeExpiredSocialResults(): Promise<void> {
-  const cutoff = new Date(Date.now() - env.retentionDays * 24 * 60 * 60 * 1000);
-  await prisma.socialIntelligenceResult.deleteMany({
-    where: { OR: [{ expiresAt: { lte: new Date() } }, { collectedAt: { lte: cutoff } }] },
-  });
-}
+import { purgeExpiredGovernedData } from "./services/governanceService";
+import { env } from "./config/env";
 
 async function startServer(): Promise<void> {
   await verifyDatabaseConnection();
   await getInvestigationQueueHealth();
-  await purgeExpiredSocialResults();
+  await purgeExpiredGovernedData().then((result) => console.log("Governance retention cleanup completed", result));
   const retentionTimer = setInterval(() => {
-    void purgeExpiredSocialResults().catch((error: unknown) => console.error("Unable to purge expired social results", error));
-  }, 60 * 60 * 1000);
+    void purgeExpiredGovernedData().then((result) => console.log("Governance retention cleanup completed", result)).catch((error: unknown) => console.error("Unable to purge expired governed data", error));
+  }, 24 * 60 * 60 * 1000);
   retentionTimer.unref();
   const reportScheduleTimer = setInterval(() => {
     void runDueReportSchedules().catch((error: unknown) => console.error("Unable to process scheduled reports", error));

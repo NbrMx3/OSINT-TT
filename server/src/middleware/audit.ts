@@ -11,6 +11,7 @@ export const auditRequest: RequestHandler = (request, response, next) => {
   response.on("finish", () => {
     if (!request.path.startsWith("/api") && !request.originalUrl.startsWith("/api")) return;
     if (request.originalUrl === "/api/health") return;
+    if (request.method === "DELETE" && request.path === "/api/governance/tenant") return;
 
     const action = classifyAction(request);
     void appendAuditLog({

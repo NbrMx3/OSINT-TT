@@ -4,6 +4,7 @@ import { prisma } from "../config/prisma";
 import { AppError } from "../utils/appError";
 import { collectGithubProfile, collectRedditProfile } from "./username.service";
 import { getProviderConfiguration, getProviderSecret } from "./provider-configuration.service";
+import { getGovernancePolicy } from "./governanceService";
 
 type Platform = "github" | "reddit" | "youtube";
 type SourceStatus = "available" | "unavailable" | "not_requested";
@@ -43,11 +44,12 @@ export async function investigateSocial(input: { username: string; platforms: Pl
     const sources = [github.source, reddit.source, youtube.source];
     const profiles = [...github.profiles, ...reddit.profiles, ...youtube.profiles];
     const contentReferences = [...github.contentReferences, ...reddit.contentReferences, ...youtube.contentReferences];
-    const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+    const policy = await getGovernancePolicy(input.tenantId);
+    const expiresAt = new Date(Date.now() + policy.dataRetentionDays * 24 * 60 * 60 * 1000);
     const data = {
       username, collectedAt, expiresAt: expiresAt.toISOString(), profiles, contentReferences, sources,
       confidenceNote: "Confidence describes only the public handle match returned by that platform. Matching handles do not establish that profiles belong to the same person.",
-      retentionNote: "Provider data is retained for up to 30 days and then automatically deleted.",
+      retentionNote: `Provider data is retained for up to ${policy.dataRetentionDays} days and then automatically deleted.`,
     };
     const contentHash = crypto.createHash("sha256").update(JSON.stringify(data)).digest("hex");
     const evidence = sources.filter((source) => source.status === "available" && source.url).map((source) => ({
@@ -79,8 +81,10 @@ export async function investigateSocial(input: { username: string; platforms: Pl
 }
 
 export async function getSocialResult(id: string, tenantId: string) {
+  const policy = await getGovernancePolicy(tenantId);
+  const cutoff = new Date(Date.now() - policy.dataRetentionDays * 24 * 60 * 60 * 1000);
   const result = await prisma.socialIntelligenceResult.findFirst({
-    where: { id, tenantId, expiresAt: { gt: new Date() } },
+    where: { id, tenantId, OR: [{ collectedAt: { gt: cutoff } }, { investigation: { legalHolds: { some: { releasedAt: null } } } }] },
     include: {
       investigation: { select: { id: true, name: true, status: true } },
       evidence: { select: { id: true, sourceUrl: true, title: true, contentHash: true, collectedAt: true } },
@@ -92,8 +96,10 @@ export async function getSocialResult(id: string, tenantId: string) {
 
 export async function listSocialHistory(tenantId: string, value?: string) {
   const username = value ? normalizeSocialUsername(value) : undefined;
+  const policy = await getGovernancePolicy(tenantId);
+  const cutoff = new Date(Date.now() - policy.dataRetentionDays * 24 * 60 * 60 * 1000);
   return prisma.socialIntelligenceResult.findMany({
-    where: { tenantId, expiresAt: { gt: new Date() }, ...(username ? { username } : {}) },
+    where: { tenantId, OR: [{ collectedAt: { gt: cutoff } }, { investigation: { legalHolds: { some: { releasedAt: null } } } }], ...(username ? { username } : {}) },
     select: { id: true, username: true, status: true, collectedAt: true, expiresAt: true, investigation: { select: { id: true, name: true, status: true } } },
     orderBy: { collectedAt: "desc" }, take: 50,
   });

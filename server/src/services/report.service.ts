@@ -2,10 +2,13 @@ import PDFDocument from "pdfkit";
 import { FindingStatus, Prisma, ReportStatus, Severity } from "@prisma/client";
 import { prisma } from "../config/prisma";
 import { AppError } from "../utils/appError";
+import { assertNotOnLegalHold, assertTenantExportsEnabled, getGovernancePolicy } from "./governanceService";
+import { maskPiiInData } from "../utils/piiMasking";
 
 type ReportFilters = { search?: string; status?: ReportStatus; investigationId?: string };
 
 export async function generateReport(input: { tenantId: string; authorId: string; investigationId: string; title?: string; template?: "STANDARD" | "EXECUTIVE" | "TECHNICAL"; branding?: Record<string, unknown> }) {
+  const exportPolicy = await assertTenantExportsEnabled(input.tenantId);
   const investigation = await prisma.investigation.findFirst({
     where: { id: input.investigationId, tenantId: input.tenantId },
     include: {
@@ -23,7 +26,8 @@ export async function generateReport(input: { tenantId: string; authorId: string
   if (!investigation) throw new AppError(404, "Investigation not found", "INVESTIGATION_NOT_FOUND");
   const graph = await prisma.entity.findMany({ where: { tenantId: input.tenantId, investigationId: input.investigationId }, include: { relationshipsFrom: { include: { toEntity: true } }, relationshipsTo: { include: { fromEntity: true } } } });
   const template = input.template ?? "STANDARD";
-  const content = buildReportContent(investigation, graph, input.title, template, input.branding);
+  const reportContent = buildReportContent(investigation, graph, input.title, template, input.branding);
+  const content = exportPolicy.maskPiiInExports ? maskPiiInData(reportContent) as typeof reportContent : reportContent;
   const pdfData = await renderPdf(content);
   return prisma.report.create({
     data: {
@@ -44,13 +48,15 @@ export async function listReports(tenantId: string, filters: ReportFilters) {
 export async function getReport(tenantId: string, id: string) {
   const report = await prisma.report.findFirst({ where: { id, tenantId }, select: { id: true, title: true, status: true, content: true, createdAt: true, updatedAt: true, generatedAt: true, investigationId: true } });
   if (!report) throw new AppError(404, "Report not found", "REPORT_NOT_FOUND");
-  return report;
+  const policy = await getGovernancePolicy(tenantId);
+  return { ...report, content: policy.maskPiiInExports ? maskPiiInData(report.content) : report.content };
 }
 
 export async function getReportPdf(tenantId: string, id: string) {
-  const report = await prisma.report.findFirst({ where: { id, tenantId }, select: { id: true, title: true, pdfData: true } });
+  const policy = await assertTenantExportsEnabled(tenantId);
+  const report = await prisma.report.findFirst({ where: { id, tenantId }, select: { id: true, title: true, pdfData: true, content: true } });
   if (!report?.pdfData) throw new AppError(404, "PDF report not found", "REPORT_PDF_NOT_FOUND");
-  return report;
+  return { ...report, pdfData: policy.maskPiiInExports ? new Uint8Array(await renderPdf(maskPiiInData(report.content))) : report.pdfData };
 }
 
 export async function listReportSchedules(tenantId: string) { return prisma.reportSchedule.findMany({ where: { tenantId }, include: { investigation: { select: { id: true, name: true } } }, orderBy: { nextRunAt: "asc" } }); }
@@ -82,16 +88,21 @@ export async function runDueReportSchedules(): Promise<number> {
 }
 
 export async function deleteReport(tenantId: string, id: string) {
-  const report = await prisma.report.findFirst({ where: { id, tenantId }, select: { id: true } });
+  const report = await prisma.report.findFirst({ where: { id, tenantId }, select: { id: true, investigationId: true } });
   if (!report) throw new AppError(404, "Report not found", "REPORT_NOT_FOUND");
-  await prisma.report.delete({ where: { id: report.id } });
+  await prisma.$transaction(async (transaction) => {
+    await assertNotOnLegalHold(tenantId, report.investigationId, transaction);
+    await transaction.report.delete({ where: { id: report.id } });
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }
 
 export async function exportReport(tenantId: string, id: string, format: "json" | "csv") {
+  const policy = await assertTenantExportsEnabled(tenantId);
   const report = await prisma.report.findFirst({ where: { id, tenantId }, select: { id: true, title: true, content: true, createdAt: true } });
   if (!report) throw new AppError(404, "Report not found", "REPORT_NOT_FOUND");
-  if (format === "json") return { filename: `${safeFilename(report.title)}.json`, contentType: "application/json", body: JSON.stringify(report.content ?? {}, null, 2) };
-  const content = (report.content ?? {}) as Record<string, unknown>;
+  const exportContent = policy.maskPiiInExports ? maskPiiInData(report.content) : report.content;
+  if (format === "json") return { filename: `${safeFilename(report.title)}.json`, contentType: "application/json", body: JSON.stringify(exportContent ?? {}, null, 2) };
+  const content = (exportContent ?? {}) as Record<string, unknown>;
   const findings = Array.isArray(content.findings) ? content.findings : [];
   const evidenceAppendix = Array.isArray(content.evidenceAppendix) ? content.evidenceAppendix : [];
   const rows = [["reportId", "title", "rowType", "finding", "severity", "status", "confidence", "sourceUrl", "contentHash", "evidenceTitle"], ...findings.map((finding) => {

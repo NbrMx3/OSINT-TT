@@ -4,6 +4,7 @@ import { AppError } from "../utils/appError";
 import type { CreateInvestigationInput, InvestigationListQuery } from "../types/investigation";
 import { cancelQueuedInvestigation, enqueueInvestigation } from "./investigationJobService";
 import { createHash } from "node:crypto";
+import { assertNotOnLegalHold } from "./governanceService";
 
 const detailInclude = { owner: { select: { id: true, name: true, email: true } }, assignee: { select: { id: true, name: true, email: true } }, targets: { orderBy: { createdAt: "asc" as const } }, jobs: { orderBy: { queuedAt: "desc" as const }, take: 10 }, tasks: { include: { assignee: { select: { id: true, name: true, email: true } }, createdBy: { select: { id: true, name: true } } }, orderBy: { createdAt: "desc" as const } }, notes: { include: { author: { select: { id: true, name: true } } }, orderBy: { createdAt: "desc" as const } }, activityLogs: { orderBy: { createdAt: "desc" as const }, take: 50 }, _count: { select: { findings: true, entities: true, relationships: true, tasks: true } } } as const;
 
@@ -57,7 +58,7 @@ export async function cancelInvestigation(id: string, tenantId: string, userId: 
 
 export async function archiveInvestigation(id: string, tenantId: string, userId: string) { await getInvestigation(id, tenantId); return prisma.investigation.update({ where: { id }, data: { status: InvestigationStatus.ARCHIVED, activityLogs: { create: { tenantId, userId, action: "INVESTIGATION_ARCHIVED", entityType: "Investigation", entityId: id } } }, include: detailInclude }); }
 
-export async function deleteInvestigation(id: string, tenantId: string, userId: string, role: RoleName) { const current = await getInvestigation(id, tenantId); if (current.ownerId !== userId && role !== RoleName.ADMINISTRATOR) throw new AppError(403, "Only the investigation owner or an administrator can delete it", "FORBIDDEN"); await prisma.investigation.delete({ where: { id } }); }
+export async function deleteInvestigation(id: string, tenantId: string, userId: string, role: RoleName) { const current = await getInvestigation(id, tenantId); if (current.ownerId !== userId && role !== RoleName.ADMINISTRATOR) throw new AppError(403, "Only the investigation owner or an administrator can delete it", "FORBIDDEN"); await prisma.$transaction(async (transaction) => { await assertNotOnLegalHold(tenantId, id, transaction); await transaction.investigation.delete({ where: { id } }); }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }); }
 
 export async function addAnalystNote(id: string, tenantId: string, authorId: string, content: string, mentions: string[] = []) { await getInvestigation(id, tenantId); return prisma.$transaction(async (transaction) => { const note = await transaction.analystNote.create({ data: { tenantId, investigationId: id, authorId, content, mentions: mentions as Prisma.InputJsonValue } }); await transaction.activityLog.create({ data: { tenantId, userId: authorId, investigationId: id, action: "INVESTIGATION_COMMENT_ADDED", entityType: "AnalystNote", entityId: note.id, metadata: { mentions } } }); return note; }); }
 export async function getInvestigationHistory(id: string, tenantId: string) { await getInvestigation(id, tenantId); return prisma.activityLog.findMany({ where: { investigationId: id, tenantId }, orderBy: { createdAt: "desc" } }); }

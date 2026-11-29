@@ -52,7 +52,6 @@ const clientOrigins = (process.env.CLIENT_ORIGIN ?? "http://localhost:5173")
   .filter(Boolean);
 const configuredApiUrl = process.env.API_PUBLIC_URL ?? "http://localhost:5000";
 const requestTimeoutMs = Number.parseInt(process.env.REQUEST_TIMEOUT_MS ?? "15000", 10);
-const retentionDays = Number.parseInt(process.env.DATA_RETENTION_DAYS ?? "30", 10);
 
 if (!clientOrigins.length || clientOrigins.some((origin) => !/^https?:\/\/[^/]+$/i.test(origin))) {
   throw new Error("CLIENT_ORIGIN must contain one or more comma-separated HTTP(S) origins");
@@ -77,10 +76,6 @@ if (!Number.isInteger(requestTimeoutMs) || requestTimeoutMs < 1000 || requestTim
   throw new Error("REQUEST_TIMEOUT_MS must be between 1000 and 120000");
 }
 
-if (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 3650) {
-  throw new Error("DATA_RETENTION_DAYS must be between 1 and 3650");
-}
-
 export const env = {
   nodeEnv: process.env.NODE_ENV ?? "development",
   port,
@@ -93,5 +88,4 @@ export const env = {
   bcryptRounds,
   encryptionKey,
   requestTimeoutMs,
-  retentionDays,
 };
