@@ -20,11 +20,13 @@ import invitationRoutes from "./invitations";
 import searchRoutes from "./search.routes";
 import realtimeRoutes from "./realtime.routes";
 import dashboardRoutes from "./dashboard.routes";
+import identityRoutes from "./identity";
 
 const router = Router();
 router.get("/health", getHealth);
 router.get("/system-health", requireAuth, authorizePermissions(PERMISSIONS.VIEW_WORKSPACE), getSystemHealthCenter);
 router.use("/auth", authRoutes);
+router.use("/identity", identityRoutes);
 router.use("/invitations", invitationRoutes);
 router.use("/admin", adminRoutes);
 router.use("/configurations", configurationRoutes);

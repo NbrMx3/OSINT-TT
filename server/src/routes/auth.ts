@@ -4,11 +4,13 @@ import { listTenantUsers } from "../controllers/adminController";
 import { optionalAuth, requireAuth } from "../middleware/auth";
 import { authorizePermissions } from "../middleware/auth";
 import { PERMISSIONS } from "../config/permissions";
+import { verifySsoMfa } from "../controllers/identityController";
 
 const router = Router();
 router.post("/register", register);
 router.post("/login", login);
 router.post("/mfa/verify", verifyMfa);
+router.post("/sso/mfa/verify", verifySsoMfa);
 router.post("/logout", optionalAuth, logout);
 router.get("/me", requireAuth, currentUser);
 router.patch("/me", requireAuth, updateCurrentUser);

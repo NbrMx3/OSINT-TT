@@ -142,6 +142,8 @@ model Tenant {
   savedSearches     SavedSearch[]
   reportSchedules   ReportSchedule[]
   savedDashboards   SavedDashboard[]
+  identityProviders IdentityProvider[]
+  scimCredential    ScimCredential?
 }
 
 model Role {
@@ -176,7 +178,8 @@ model User {
   roleId                String
   email                 String           @unique
   name                  String
-  passwordHash          String
+  passwordHash          String?
+  scimExternalId        String?
   isActive              Boolean          @default(true)
   tokenVersion          Int              @default(0)
   passwordResetTokenHash String?         @unique
@@ -205,6 +208,53 @@ model User {
   sentInvitations       UserInvitation[] @relation("InvitationSender")
   savedSearches         SavedSearch[]
   @@index([tenantId])
+  @@unique([tenantId, scimExternalId])
+}
+
+model IdentityProvider {
+  id             String          @id @default(cuid())
+  tenantId       String
+  providerKey    String
+  label          String
+  protocol       String
+  enabled        Boolean         @default(true)
+  configEncrypted String
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  tenant         Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  transactions   SsoTransaction[]
+  @@unique([tenantId, providerKey])
+  @@index([tenantId, enabled])
+}
+
+model SsoTransaction {
+  id               String           @id @default(cuid())
+  providerId       String
+  stateHash        String           @unique
+  nonce            String?
+  codeVerifierEncrypted String?
+  expiresAt        DateTime
+  createdAt        DateTime         @default(now())
+  provider         IdentityProvider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  @@index([expiresAt])
+}
+
+model SamlRequestCache {
+  key       String   @id
+  value     String
+  expiresAt DateTime
+  @@index([expiresAt])
+}
+
+model ScimCredential {
+  id         String    @id @default(cuid())
+  tenantId   String    @unique
+  tokenHash  String    @unique
+  tokenPrefix String
+  createdAt  DateTime  @default(now())
+  lastUsedAt DateTime?
+  disabledAt DateTime?
+  tenant     Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 }
 
 model AdminAccount {

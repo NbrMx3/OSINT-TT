@@ -34,11 +34,27 @@ const clientOrigins = (process.env.CLIENT_ORIGIN ?? "http://localhost:5173")
   .split(",")
   .map((origin) => origin.trim())
   .filter(Boolean);
+const configuredApiUrl = process.env.API_PUBLIC_URL ?? "http://localhost:5000";
 const requestTimeoutMs = Number.parseInt(process.env.REQUEST_TIMEOUT_MS ?? "15000", 10);
 const retentionDays = Number.parseInt(process.env.DATA_RETENTION_DAYS ?? "30", 10);
 
 if (!clientOrigins.length || clientOrigins.some((origin) => !/^https?:\/\/[^/]+$/i.test(origin))) {
   throw new Error("CLIENT_ORIGIN must contain one or more comma-separated HTTP(S) origins");
+}
+
+let apiPublicUrl: URL;
+try {
+  apiPublicUrl = new URL(configuredApiUrl);
+} catch {
+  throw new Error("API_PUBLIC_URL must be a valid public HTTP(S) origin");
+}
+
+if (!["http:", "https:"].includes(apiPublicUrl.protocol) || apiPublicUrl.pathname !== "/" || apiPublicUrl.search || apiPublicUrl.hash || apiPublicUrl.username || apiPublicUrl.password) {
+  throw new Error("API_PUBLIC_URL must be a public HTTP(S) origin without a path");
+}
+
+if (process.env.NODE_ENV === "production" && (apiPublicUrl.protocol !== "https:" || apiPublicUrl.hostname === "localhost" || apiPublicUrl.hostname.endsWith(".local"))) {
+  throw new Error("API_PUBLIC_URL must use a public HTTPS origin in production");
 }
 
 if (!Number.isInteger(requestTimeoutMs) || requestTimeoutMs < 1000 || requestTimeoutMs > 120000) {
@@ -53,6 +69,7 @@ export const env = {
   nodeEnv: process.env.NODE_ENV ?? "development",
   port,
   clientOrigins,
+  apiPublicUrl: apiPublicUrl.origin,
   databaseUrl,
   jwtSecret,
   jwtExpiresIn: process.env.JWT_EXPIRES_IN ?? "1d",
