@@ -31,7 +31,7 @@ export async function investigateIp(input: { ip: string; tenantId: string; userI
   await prisma.investigation.update({ where: { id: investigation.id }, data: { status: InvestigationStatus.RUNNING, progress: 10, startedAt: new Date(), failureReason: null } });
   try {
     const collected = classification.isPublic
-      ? await collectPublicIpData(ip)
+      ? await collectPublicIpData(ip, input.tenantId)
       : unavailablePublicLookups(ip, classification.description);
     const domainValues: unknown[] = [
       collected.reverseDns.data?.hostnames,
@@ -111,12 +111,12 @@ export async function listIpHistory(tenantId: string, address?: string) {
   });
 }
 
-async function collectPublicIpData(ip: string) {
+async function collectPublicIpData(ip: string, tenantId: string) {
   const [geolocation, registration, reverseDns, providers] = await Promise.all([
     collectIpGeolocation(ip),
     collectIpRegistration(ip),
     collectReverseDns(ip),
-    collectIpThreatIntelligence(ip),
+    collectIpThreatIntelligence(ip, tenantId),
   ]);
   const sources: IpSourceReference[] = [geolocation.source, registration.source, reverseDns.source, ...providers.sources];
   return {

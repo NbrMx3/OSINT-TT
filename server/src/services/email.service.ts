@@ -5,6 +5,7 @@ import { prisma } from "../config/prisma";
 import { AppError } from "../utils/appError";
 import { collectRdap } from "./rdap.service";
 import { collectEmailDns } from "./email-dns.service";
+import { getProviderConfiguration, getProviderSecret } from "./provider-configuration.service";
 
 type SourceStatus = "available" | "unavailable" | "not_requested" | "manual";
 export interface EmailSourceReference { name: string; url: string; status: SourceStatus; collectedAt: string; detail?: string; }
@@ -34,7 +35,7 @@ export async function investigateEmail(input: { email: string; tenantId: string;
   await prisma.investigation.update({ where: { id: investigation.id }, data: { status: InvestigationStatus.RUNNING, progress: 10, startedAt: new Date(), failureReason: null } });
   try {
     const [dns, registration, breachExposure, publicReferences] = await Promise.all([
-      collectEmailDns(domain), collectRdap(domain), checkBreachExposure(email, input.checkBreachExposure), searchPublicEmailReferences(email, input.searchPublicReferences),
+      collectEmailDns(domain), collectRdap(domain), checkBreachExposure(email, input.checkBreachExposure, input.tenantId), searchPublicEmailReferences(email, input.searchPublicReferences),
     ]);
     const collectedAt = new Date().toISOString();
     const sources: EmailSourceReference[] = [
@@ -70,14 +71,15 @@ export async function listEmailHistory(tenantId: string, value?: string) {
   return prisma.emailIntelligenceResult.findMany({ where: { tenantId, ...(email ? { email } : {}) }, select: { id: true, email: true, status: true, collectedAt: true, investigation: { select: { id: true, name: true, status: true } } }, orderBy: { collectedAt: "desc" }, take: 50 });
 }
 
-async function checkBreachExposure(email: string, requested: boolean) {
+async function checkBreachExposure(email: string, requested: boolean, tenantId: string) {
   const collectedAt = new Date().toISOString();
   const base = { name: "Have I Been Pwned", url: "https://haveibeenpwned.com/", collectedAt };
   if (!requested) return { checked: false, available: false, breaches: [] as unknown[], error: "Not requested", source: { ...base, status: "not_requested" as const } };
-  if (!process.env.HIBP_API_KEY) return { checked: true, available: false, breaches: [] as unknown[], error: "HIBP_API_KEY is not configured", source: { ...base, status: "unavailable" as const, detail: "Configure an authorized Have I Been Pwned API key on the server." } };
   const url = `https://haveibeenpwned.com/api/v3/breachedAccount/${encodeURIComponent(email)}?truncateResponse=false`;
   try {
-    const response = await fetch(url, { headers: { "hibp-api-key": process.env.HIBP_API_KEY, "user-agent": "OSINT-X/1.0 (authorized email exposure check)", accept: "application/json" }, signal: AbortSignal.timeout(8000) });
+    const apiKey = getProviderSecret(await getProviderConfiguration(tenantId, "Have I Been Pwned"), "apiKey");
+    if (!apiKey) return { checked: true, available: false, breaches: [] as unknown[], error: "Provider credentials are not configured", source: { ...base, status: "unavailable" as const, detail: "Configure authorized Have I Been Pwned credentials in encrypted provider settings." } };
+    const response = await fetch(url, { headers: { "hibp-api-key": apiKey, "user-agent": "OSINT-X/1.0 (authorized email exposure check)", accept: "application/json" }, signal: AbortSignal.timeout(8000) });
     if (response.status === 404) return { checked: true, available: true, breaches: [], source: { ...base, status: "available" as const, detail: "HIBP returned no breach records for this address." } };
     if (!response.ok) throw new Error(`HIBP returned HTTP ${response.status}`);
     const payload = await response.json() as Array<Record<string, unknown>>;

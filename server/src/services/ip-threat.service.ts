@@ -1,5 +1,6 @@
 import type { IpAvailability, IpSourceReference } from "../types/ip";
 import { fetchJson, sourceRef } from "./ip-lookup.service";
+import { getProviderConfiguration, getProviderSecret } from "./provider-configuration.service";
 
 const VT_BASE = "https://www.virustotal.com/api/v3";
 const ABUSE_URL = "https://api.abuseipdb.com/api/v2/check";
@@ -7,29 +8,29 @@ const SHODAN_BASE = "https://api.shodan.io/shodan/host";
 
 interface ProviderResult { result: IpAvailability & { data?: Record<string, unknown> }; source: IpSourceReference; associatedDomains: string[]; }
 
-export async function collectIpThreatIntelligence(ip: string): Promise<{
+export async function collectIpThreatIntelligence(ip: string, tenantId: string): Promise<{
   abuseIpDb: ProviderResult;
   virusTotal: ProviderResult;
   shodan: ProviderResult;
   sources: IpSourceReference[];
 }> {
   const [abuseIpDb, virusTotal, shodan] = await Promise.all([
-    collectAbuseIpDb(ip),
-    collectVirusTotal(ip),
-    collectShodan(ip),
+    collectAbuseIpDb(ip, tenantId),
+    collectVirusTotal(ip, tenantId),
+    collectShodan(ip, tenantId),
   ]);
   return { abuseIpDb, virusTotal, shodan, sources: [abuseIpDb.source, virusTotal.source, shodan.source] };
 }
 
-async function collectAbuseIpDb(ip: string): Promise<ProviderResult> {
+async function collectAbuseIpDb(ip: string, tenantId: string): Promise<ProviderResult> {
   const url = new URL(ABUSE_URL);
   url.searchParams.set("ipAddress", ip);
   url.searchParams.set("maxAgeInDays", "90");
   url.searchParams.set("verbose", "true");
   const source = sourceRef("AbuseIPDB", url.toString());
-  const key = process.env.ABUSEIPDB_API_KEY;
-  if (!key) return providerUnavailable("ABUSEIPDB_API_KEY is not configured", source);
   try {
+    const key = getProviderSecret(await getProviderConfiguration(tenantId, "AbuseIPDB"), "apiKey");
+    if (!key) return providerUnavailable("AbuseIPDB credentials are not configured", source);
     const payload = await fetchJson<{ data?: Record<string, unknown> }>(url.toString(), { Key: key });
     const data = payload.data ?? {};
     const reports = Array.isArray(data.reports) ? data.reports.slice(0, 25).map((value) => {
@@ -55,13 +56,13 @@ async function collectAbuseIpDb(ip: string): Promise<ProviderResult> {
   } catch (error) { return providerUnavailable(error, source); }
 }
 
-async function collectVirusTotal(ip: string): Promise<ProviderResult> {
+async function collectVirusTotal(ip: string, tenantId: string): Promise<ProviderResult> {
   const url = `${VT_BASE}/ip_addresses/${encodeURIComponent(ip)}`;
   const resolutionsUrl = `${url}/resolutions?limit=40`;
   const source = sourceRef("VirusTotal IP report and resolutions", url);
-  const key = process.env.VIRUSTOTAL_API_KEY;
-  if (!key) return providerUnavailable("VIRUSTOTAL_API_KEY is not configured", source);
   try {
+    const key = getProviderSecret(await getProviderConfiguration(tenantId, "VirusTotal"), "apiKey");
+    if (!key) return providerUnavailable("VirusTotal credentials are not configured", source);
     const payload = await fetchJson<{ data?: { attributes?: Record<string, unknown> } }>(url, { "x-apikey": key });
     const attributes = payload.data?.attributes ?? {};
     const [resolutions, resolutionError] = await loadVirusTotalResolutions(resolutionsUrl, key);
@@ -92,11 +93,11 @@ async function loadVirusTotalResolutions(url: string, key: string): Promise<[Arr
   } catch (error) { return [[], error instanceof Error ? error.message : "Domain resolutions unavailable"]; }
 }
 
-async function collectShodan(ip: string): Promise<ProviderResult> {
+async function collectShodan(ip: string, tenantId: string): Promise<ProviderResult> {
   const source = sourceRef("Shodan passive host database", `${SHODAN_BASE}/${encodeURIComponent(ip)}?minify=true`);
-  const key = process.env.SHODAN_API_KEY;
-  if (!key) return providerUnavailable("SHODAN_API_KEY is not configured", source);
   try {
+    const key = getProviderSecret(await getProviderConfiguration(tenantId, "Shodan"), "apiKey");
+    if (!key) return providerUnavailable("Shodan credentials are not configured", source);
     const url = new URL(`${SHODAN_BASE}/${encodeURIComponent(ip)}`);
     url.searchParams.set("key", key);
     url.searchParams.set("minify", "true");

@@ -3,6 +3,7 @@ import { InvestigationCategory, InvestigationStatus, Prisma, RoleName, TargetTyp
 import { prisma } from "../config/prisma";
 import { AppError } from "../utils/appError";
 import { collectGithubProfile, collectRedditProfile } from "./username.service";
+import { getProviderConfiguration, getProviderSecret } from "./provider-configuration.service";
 
 type Platform = "github" | "reddit" | "youtube";
 type SourceStatus = "available" | "unavailable" | "not_requested";
@@ -34,9 +35,9 @@ export async function investigateSocial(input: { username: string; platforms: Pl
   await prisma.investigation.update({ where: { id: investigation.id }, data: { status: InvestigationStatus.RUNNING, progress: 10, startedAt: new Date(), failureReason: null } });
   try {
     const [github, reddit, youtube] = await Promise.all([
-      input.platforms.includes("github") ? collectGithub(username) : notRequested("GitHub public API"),
-      input.platforms.includes("reddit") ? collectReddit(username) : notRequested("Reddit public API"),
-      input.platforms.includes("youtube") ? collectYoutube(username) : notRequested("YouTube Data API"),
+      input.platforms.includes("github") ? collectGithub(username, input.tenantId) : notRequested("GitHub public API"),
+      input.platforms.includes("reddit") ? collectReddit(username, input.tenantId) : notRequested("Reddit public API"),
+      input.platforms.includes("youtube") ? collectYoutube(username, input.tenantId) : notRequested("YouTube Data API"),
     ]);
     const collectedAt = new Date().toISOString();
     const sources = [github.source, reddit.source, youtube.source];
@@ -98,8 +99,8 @@ export async function listSocialHistory(tenantId: string, value?: string) {
   });
 }
 
-async function collectGithub(username: string) {
-  const result = await collectGithubProfile(username, false);
+async function collectGithub(username: string, tenantId: string) {
+  const result = await collectGithubProfile(username, tenantId);
   const profiles = result.profiles as PublicProfile[];
   const contentReferences: ContentReference[] = [];
   const exactProfile = profiles.find((profile) => profile.username.toLowerCase() === username.toLowerCase());
@@ -126,8 +127,8 @@ async function collectGithub(username: string) {
   return { profiles, contentReferences, source: { ...result.source, collectedAt: result.source.collectedAt } as SocialSourceReference };
 }
 
-async function collectReddit(username: string) {
-  const result = await collectRedditProfile(username);
+async function collectReddit(username: string, tenantId: string) {
+  const result = await collectRedditProfile(username, tenantId);
   const profiles = result.profiles as PublicProfile[];
   return {
     profiles,
@@ -141,16 +142,16 @@ async function collectReddit(username: string) {
   };
 }
 
-async function collectYoutube(username: string) {
+async function collectYoutube(username: string, tenantId: string) {
   const collectedAt = new Date().toISOString();
   const handle = username.replace(/^@/, "");
   const profileUrl = `https://www.youtube.com/@${encodeURIComponent(handle)}`;
-  const apiKey = process.env.YOUTUBE_API_KEY;
-  if (!apiKey) return {
-    profiles: [] as PublicProfile[], contentReferences: [] as ContentReference[],
-    source: { name: "YouTube Data API", url: profileUrl, status: "unavailable" as const, collectedAt, detail: "YOUTUBE_API_KEY is not configured." },
-  };
   try {
+    const apiKey = getProviderSecret(await getProviderConfiguration(tenantId, "YouTube"), "apiKey");
+    if (!apiKey) return {
+      profiles: [] as PublicProfile[], contentReferences: [] as ContentReference[],
+      source: { name: "YouTube Data API", url: profileUrl, status: "unavailable" as const, collectedAt, detail: "YouTube credentials are not configured in encrypted provider settings." },
+    };
     const channelUrl = new URL("https://youtube.googleapis.com/youtube/v3/channels");
     channelUrl.search = new URLSearchParams({ part: "snippet,statistics,contentDetails", forHandle: handle, key: apiKey }).toString();
     const channelData = await requestJson<{ items?: Array<Record<string, unknown>> }>(channelUrl, { accept: "application/json" }, 512 * 1024);
