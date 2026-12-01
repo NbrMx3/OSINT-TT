@@ -22,6 +22,7 @@ import realtimeRoutes from "./realtime.routes";
 import dashboardRoutes from "./dashboard.routes";
 import identityRoutes from "./identity";
 import governanceRoutes from "./governance.routes";
+import timelineRoutes from "./timeline.routes";
 
 const router = Router();
 router.get("/health", getHealth);
@@ -42,6 +43,7 @@ router.use("/social", socialRoutes);
 router.use("/threat", threatRoutes);
 router.use("/graph", graphRoutes);
 router.use("/reports", reportRoutes);
+router.use("/timeline", timelineRoutes);
 router.use("/search", searchRoutes);
 router.use("/realtime", realtimeRoutes);
 router.use("/dashboard", dashboardRoutes);
