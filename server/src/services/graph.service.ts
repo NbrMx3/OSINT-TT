@@ -2,6 +2,7 @@ import { EntityType, Prisma } from "@prisma/client";
 import { prisma } from "../config/prisma";
 import { AppError } from "../utils/appError";
 import { buildResolutionMetadata, findResolutionCandidates, normalizeAliases, normalizeEntityValue } from "./entityResolution";
+import { findShortestPath } from "./graphPathfinding";
 
 type EntityInput = { type: EntityType; value: string; name?: string; metadata?: Record<string, unknown>; investigationId?: string };
 type RelationshipInput = { fromEntityId: string; toEntityId: string; type: string; confidence: number; sourceReferences?: unknown[]; evidenceQuality?: number; corroborationScore?: number; freshnessScore?: number; metadata?: Record<string, unknown> };
@@ -88,6 +89,87 @@ export async function saveLayout(tenantId: string, input: { name: string; invest
 
 export async function listLayouts(tenantId: string, investigationId?: string) {
   return prisma.graphLayout.findMany({ where: { tenantId, ...(investigationId ? { investigationId } : {}) }, orderBy: { updatedAt: "desc" }, take: 50 });
+}
+
+export async function createGraphSnapshot(tenantId: string, name: string, investigationId?: string) {
+  if (investigationId) {
+    const investigation = await prisma.investigation.findFirst({ where: { id: investigationId, tenantId }, select: { id: true } });
+    if (!investigation) throw new AppError(404, "Investigation not found", "INVESTIGATION_NOT_FOUND");
+  }
+  const graph = await listGraph(tenantId, investigationId);
+  return prisma.graphSnapshot.create({
+    data: {
+      tenantId,
+      name: name.trim().slice(0, 120),
+      investigationId,
+      entityCount: graph.entities.length,
+      relationshipCount: graph.relationships.length,
+      entities: graph.entities as unknown as Prisma.InputJsonArray,
+      relationships: graph.relationships as unknown as Prisma.InputJsonArray,
+      resolutionCandidates: graph.resolutionCandidates as unknown as Prisma.InputJsonArray,
+    },
+    select: { id: true, name: true, investigationId: true, entityCount: true, relationshipCount: true, capturedAt: true },
+  });
+}
+
+export async function listGraphSnapshots(tenantId: string, investigationId?: string) {
+  return prisma.graphSnapshot.findMany({
+    where: { tenantId, ...(investigationId ? { investigationId } : {}) },
+    select: { id: true, name: true, investigationId: true, entityCount: true, relationshipCount: true, capturedAt: true },
+    orderBy: { capturedAt: "desc" },
+    take: 50,
+  });
+}
+
+export async function getGraphSnapshot(tenantId: string, id: string) {
+  const snapshot = await prisma.graphSnapshot.findFirst({ where: { id, tenantId } });
+  if (!snapshot) throw new AppError(404, "Graph snapshot not found", "GRAPH_SNAPSHOT_NOT_FOUND");
+  return snapshot;
+}
+
+export async function findGraphPath(tenantId: string, input: {
+  fromEntityId: string;
+  toEntityId: string;
+  minimumConfidence: number;
+  relationshipTypes?: string[];
+  evidenceBackedOnly: boolean;
+  maxHops: number;
+}) {
+  const entityIds = [input.fromEntityId, input.toEntityId];
+  const entities = await prisma.entity.findMany({
+    where: { tenantId, id: { in: entityIds } },
+    select: { id: true, type: true, value: true, name: true, metadata: true },
+  });
+  if (entities.length !== new Set(entityIds).size) throw new AppError(404, "Path endpoint entity not found", "ENTITY_NOT_FOUND");
+  if (input.fromEntityId === input.toEntityId) return { entities, relationships: [], found: true };
+  const relationships = await prisma.relationship.findMany({
+    where: {
+      tenantId,
+      confidence: { gte: input.minimumConfidence },
+      ...(input.relationshipTypes?.length ? { type: { in: input.relationshipTypes } } : {}),
+      ...(input.evidenceBackedOnly ? { evidence: { some: {} } } : {}),
+    },
+    include: {
+      fromEntity: { select: { id: true, type: true, value: true, name: true, metadata: true } },
+      toEntity: { select: { id: true, type: true, value: true, name: true, metadata: true } },
+      evidence: { select: { id: true, sourceUrl: true, title: true, contentHash: true, collectedAt: true } },
+    },
+    orderBy: [{ confidence: "desc" }, { createdAt: "desc" }],
+    take: 5000,
+  });
+  const path = findShortestPath(relationships, input.fromEntityId, input.toEntityId, {
+    minimumConfidence: input.minimumConfidence,
+    relationshipTypes: input.relationshipTypes?.length ? new Set(input.relationshipTypes) : undefined,
+    evidenceBackedOnly: input.evidenceBackedOnly,
+    maxHops: input.maxHops,
+  });
+  if (!path) return { entities: [], relationships: [], found: false };
+  const pathEntities = new Map(entities.map((entity) => [entity.id, entity]));
+  for (const relationship of path) {
+    pathEntities.set(relationship.fromEntity.id, relationship.fromEntity);
+    pathEntities.set(relationship.toEntity.id, relationship.toEntity);
+  }
+  return { entities: [...pathEntities.values()], relationships: path, found: true };
 }
 
 export async function correlateInvestigation(tenantId: string, investigationId?: string) {

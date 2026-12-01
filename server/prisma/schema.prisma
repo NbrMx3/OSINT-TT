@@ -123,6 +123,7 @@ model Tenant {
   entities          Entity[]
   relationships     Relationship[]
   graphLayouts      GraphLayout[]
+  graphSnapshots    GraphSnapshot[]
   findings          Finding[]
   intelligenceSources IntelligenceSource[]
   evidence          Evidence[]
@@ -355,6 +356,7 @@ model Investigation {
   entities       Entity[]
   relationships  Relationship[]
   graphLayouts   GraphLayout[]
+  graphSnapshots GraphSnapshot[]
   findings       Finding[]
   evidence       Evidence[]
   tasks          InvestigationTask[]
@@ -566,6 +568,24 @@ model GraphLayout {
   investigation  Investigation? @relation(fields: [investigationId], references: [id], onDelete: Cascade)
   @@index([tenantId, updatedAt])
   @@index([investigationId])
+}
+
+model GraphSnapshot {
+  id              String         @id @default(cuid())
+  tenantId        String
+  investigationId String?
+  name            String
+  entityCount     Int
+  relationshipCount Int
+  entities        Json
+  relationships   Json
+  resolutionCandidates Json
+  capturedAt      DateTime       @default(now())
+  createdAt       DateTime       @default(now())
+  tenant          Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  investigation   Investigation? @relation(fields: [investigationId], references: [id], onDelete: Cascade)
+  @@index([tenantId, capturedAt])
+  @@index([investigationId, capturedAt])
 }
 
 model DomainIntelligenceResult {

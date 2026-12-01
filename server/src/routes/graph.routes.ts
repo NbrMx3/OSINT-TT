@@ -1,6 +1,6 @@
 import { Router } from "express";
 import rateLimit from "express-rate-limit";
-import { correlate, entity, graph, layouts, relationship } from "../controllers/graph.controller";
+import { correlate, entity, graph, layouts, path, relationship, snapshot, snapshots } from "../controllers/graph.controller";
 import { authorizePermissions, requireAuth } from "../middleware/auth";
 import { PERMISSIONS } from "../config/permissions";
 
@@ -8,9 +8,13 @@ const router = Router();
 router.use(rateLimit({ windowMs: 60 * 1000, limit: 30, standardHeaders: "draft-8", legacyHeaders: false }));
 router.use(requireAuth);
 router.get("/", authorizePermissions(PERMISSIONS.VIEW_WORKSPACE), graph);
+router.get("/path", authorizePermissions(PERMISSIONS.VIEW_WORKSPACE), path);
 router.post("/correlate", authorizePermissions(PERMISSIONS.COLLECT_INTELLIGENCE), correlate);
 router.post("/entities", authorizePermissions(PERMISSIONS.COLLECT_INTELLIGENCE), entity);
 router.post("/relationships", authorizePermissions(PERMISSIONS.COLLECT_INTELLIGENCE), relationship);
 router.get("/layouts", authorizePermissions(PERMISSIONS.VIEW_WORKSPACE), layouts);
 router.post("/layouts", authorizePermissions(PERMISSIONS.COLLECT_INTELLIGENCE), layouts);
+router.get("/snapshots", authorizePermissions(PERMISSIONS.VIEW_WORKSPACE), snapshots);
+router.post("/snapshots", authorizePermissions(PERMISSIONS.COLLECT_INTELLIGENCE), snapshots);
+router.get("/snapshots/:id", authorizePermissions(PERMISSIONS.VIEW_WORKSPACE), snapshot);
 export default router;
