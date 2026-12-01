@@ -1,5 +1,6 @@
 import { Pool } from "pg";
 import { env } from "./env";
+import { logger } from "../services/observabilityService";
 
 export const pool = new Pool({
   connectionString: env.databaseUrl,
@@ -11,7 +12,7 @@ export const pool = new Pool({
 });
 
 pool.on("error", (error) => {
-  console.error("Unexpected PostgreSQL pool error", error);
+  logger.error({ err: error }, "Unexpected PostgreSQL pool error");
 });
 
 export async function verifyDatabaseConnection(): Promise<void> {

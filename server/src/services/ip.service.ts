@@ -6,6 +6,7 @@ import { AppError } from "../utils/appError";
 import { classifyIp, normalizeIp } from "./ip-validation.service";
 import { collectIpGeolocation, collectIpRegistration, collectReverseDns, sourceRef } from "./ip-lookup.service";
 import { collectIpThreatIntelligence } from "./ip-threat.service";
+import { assessProviderSources } from "./providerReliability.service";
 
 export async function investigateIp(input: { ip: string; tenantId: string; userId: string; investigationId?: string }) {
   const ip = normalizeIp(input.ip);
@@ -31,7 +32,7 @@ export async function investigateIp(input: { ip: string; tenantId: string; userI
   await prisma.investigation.update({ where: { id: investigation.id }, data: { status: InvestigationStatus.RUNNING, progress: 10, startedAt: new Date(), failureReason: null } });
   try {
     const collected = classification.isPublic
-      ? await collectPublicIpData(ip)
+      ? await collectPublicIpData(ip, input.tenantId)
       : unavailablePublicLookups(ip, classification.description);
     const domainValues: unknown[] = [
       collected.reverseDns.data?.hostnames,
@@ -45,6 +46,14 @@ export async function investigateIp(input: { ip: string; tenantId: string; userI
       const values = Array.isArray(value) ? value : [value];
       return values.flatMap((item) => typeof item === "string" ? [item] : item && typeof item === "object" && "domain" in item && typeof item.domain === "string" ? [item.domain] : []);
     }))];
+    const sourceAssessment = await assessProviderSources(input.tenantId, collected.sources, {
+      "ip-geolocation-ipwho-is": [collected.geolocation.data?.asn, collected.geolocation.data?.countryCode, collected.geolocation.data?.organisation],
+      "rdap-network-registration": [collected.registration.data?.name, collected.registration.data?.handle, collected.registration.data?.country],
+      "reverse-dns-ptr": collected.reverseDns.data?.hostnames ?? [],
+      abuseipdb: [...(collected.intelligence.abuseIpDb.data?.hostnames as string[] ?? []), collected.intelligence.abuseIpDb.data?.domain].filter((value): value is string => typeof value === "string"),
+      "virustotal-ip-report-and-resolutions": ((collected.intelligence.virusTotal.data?.resolutions as Array<{ domain?: unknown }> | undefined) ?? []).flatMap((record) => typeof record.domain === "string" ? [record.domain] : []),
+      "shodan-passive-host-database": [...(collected.intelligence.shodan.data?.hostnames as string[] ?? []), ...(collected.intelligence.shodan.data?.domains as string[] ?? [])],
+    });
     const data: IpCollectionData = {
       ip,
       classification,
@@ -54,10 +63,11 @@ export async function investigateIp(input: { ip: string; tenantId: string; userI
       intelligence: collected.intelligence,
       associatedDomains,
       hosting: deriveHosting(collected.geolocation, collected.intelligence.shodan),
-      sources: collected.sources,
+      sources: sourceAssessment.sources,
     };
+    const persistedData = { ...data, sourceAssessment: sourceAssessment.assessment };
     const result = await prisma.$transaction(async (transaction) => {
-      const contentHash = crypto.createHash("sha256").update(JSON.stringify(data)).digest("hex");
+      const contentHash = crypto.createHash("sha256").update(JSON.stringify(persistedData)).digest("hex");
       const evidence = data.sources.filter((source) => source.status === "available").map((source) => ({
         tenantId: input.tenantId,
         sourceUrl: source.url,
@@ -71,7 +81,7 @@ export async function investigateIp(input: { ip: string; tenantId: string; userI
           investigationId: investigation.id,
           ip,
           status: "COMPLETED",
-          data: data as unknown as Prisma.InputJsonValue,
+          data: persistedData as unknown as Prisma.InputJsonValue,
           sourceReferences: data.sources as unknown as Prisma.InputJsonValue,
           evidence: { create: evidence },
         },
@@ -111,12 +121,12 @@ export async function listIpHistory(tenantId: string, address?: string) {
   });
 }
 
-async function collectPublicIpData(ip: string) {
+async function collectPublicIpData(ip: string, tenantId: string) {
   const [geolocation, registration, reverseDns, providers] = await Promise.all([
     collectIpGeolocation(ip),
     collectIpRegistration(ip),
     collectReverseDns(ip),
-    collectIpThreatIntelligence(ip),
+    collectIpThreatIntelligence(ip, tenantId),
   ]);
   const sources: IpSourceReference[] = [geolocation.source, registration.source, reverseDns.source, ...providers.sources];
   return {

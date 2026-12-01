@@ -32,6 +32,7 @@ import UserManagementPage from "./pages/UserManagementPage";
 import InviteAcceptPage from "./pages/auth/InviteAcceptPage";
 import SystemHealthPage from "./pages/SystemHealthPage";
 import AdvancedSearchPage from "./pages/AdvancedSearchPage";
+import TimelinePage from "./pages/TimelinePage";
 
 function App() {
   return <BrowserRouter><AuthProvider><AdminProvider><Routes>
@@ -63,6 +64,7 @@ function App() {
       <Route path="/social" element={<IntelligenceModulePage />} />
       <Route path="/threats" element={<IntelligenceModulePage />} />
       <Route path="/graph" element={<GraphAnalysisPage />} />
+      <Route path="/timeline" element={<TimelinePage />} />
       <Route path="/search" element={<AdvancedSearchPage />} />
       <Route path="/reports" element={<ReportsPage />} />
       <Route path="/settings" element={<IntelligenceModulePage />} />

@@ -15,5 +15,30 @@ services:
         sync: false
       - key: ENCRYPTION_KEY
         sync: false
+      - key: REDIS_URL
+        sync: false
       - key: CLIENT_ORIGIN
+        sync: false
+      - key: API_PUBLIC_URL
+        sync: false
+  - type: worker
+    name: osint-x-investigation-worker
+    runtime: node
+    rootDir: server
+    buildCommand: npm ci --include=dev && npm run db:generate && npm run build
+    startCommand: npm run worker
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: ENCRYPTION_KEY
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: CLIENT_ORIGIN
+        sync: false
+      - key: API_PUBLIC_URL
         sync: false

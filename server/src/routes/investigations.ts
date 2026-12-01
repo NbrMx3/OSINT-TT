@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { addCustody, addNote, archive, cancel, collaboration, collaborators, create, createEvidence, createTask, detail, evidence, history, list, remove, results, retry, start, update, updateTask } from "../controllers/investigationController";
+import { addCustody, addNote, archive, cancel, collaboration, collaborators, create, createEvidence, createTask, deadLetters, detail, evidence, history, list, remove, results, retry, start, update, updateTask } from "../controllers/investigationController";
 import { authorizePermissions, requireAuth } from "../middleware/auth";
 import { PERMISSIONS } from "../config/permissions";
 
@@ -7,6 +7,7 @@ const router = Router();
 router.use(requireAuth);
 router.get("/", authorizePermissions(PERMISSIONS.VIEW_WORKSPACE), list);
 router.get("/collaborators", authorizePermissions(PERMISSIONS.VIEW_WORKSPACE), collaborators);
+router.get("/dead-letters", authorizePermissions(PERMISSIONS.MANAGE_SYSTEM), deadLetters);
 router.post("/", authorizePermissions(PERMISSIONS.COLLECT_INTELLIGENCE), create);
 router.get("/:id/history", authorizePermissions(PERMISSIONS.VIEW_WORKSPACE), history);
 router.get("/:id/results", authorizePermissions(PERMISSIONS.VIEW_WORKSPACE), results);

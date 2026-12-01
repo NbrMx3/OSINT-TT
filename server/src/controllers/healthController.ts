@@ -1,15 +1,18 @@
 import type { NextFunction, Request, Response } from "express";
 import { verifyDatabaseConnection } from "../config/database";
 import { getSystemHealth } from "../services/healthCenter.service";
+import { getInvestigationQueueHealth } from "../services/investigationJobService";
 import { AppError } from "../utils/appError";
 
 export async function getHealth(_request: Request, response: Response, next: NextFunction): Promise<void> {
   try {
     await verifyDatabaseConnection();
+    const queue = await getInvestigationQueueHealth();
     response.json({
-      status: "ok",
+      status: queue.status === "connected" ? "ok" : "degraded",
       service: "osint-x-api",
       database: "connected",
+      queue,
       timestamp: new Date().toISOString(),
     });
   } catch (error) {

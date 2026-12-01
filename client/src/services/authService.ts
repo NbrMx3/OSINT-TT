@@ -7,6 +7,13 @@ export interface LoginInput { email: string; password: string; }
 export async function registerUser(input: RegistrationInput): Promise<AuthResponse> { const response = await api.post<AuthResponse>("/auth/register", input); return response.data; }
 export async function loginUser(input: LoginInput): Promise<AuthResponse | MfaChallengeResponse> { const response = await api.post<AuthResponse | MfaChallengeResponse>("/auth/login", input); return response.data; }
 export async function verifyUserMfa(challengeToken: string, code: string): Promise<AuthResponse> { const response = await api.post<AuthResponse>("/auth/mfa/verify", { challengeToken, code }); return response.data; }
+export async function verifySsoMfa(code: string): Promise<AuthResponse> { const response = await api.post<AuthResponse>("/auth/sso/mfa/verify", { code }); return response.data; }
+export interface LoginProvider { providerKey: string; label: string; protocol: "oidc" | "saml"; }
+export async function getEnterpriseLoginProviders(tenantSlug: string): Promise<LoginProvider[]> { const response = await api.get<{ providers: LoginProvider[] }>(`/identity/sso/${encodeURIComponent(tenantSlug)}`); return response.data.providers; }
+export function getEnterpriseLoginUrl(tenantSlug: string, providerKey: string): string {
+  const baseUrl = (api.defaults.baseURL ?? "/api").replace(/\/$/, "");
+  return `${baseUrl}/identity/sso/${encodeURIComponent(tenantSlug)}/${encodeURIComponent(providerKey)}/start`;
+}
 export async function getCurrentUser(): Promise<User> { const response = await api.get<AuthResponse>("/auth/me"); return response.data.user; }
 export async function logoutUser(): Promise<void> { await api.post("/auth/logout"); }
 export async function updateProfile(input: { name: string }): Promise<AuthResponse> { const response = await api.patch<AuthResponse>("/auth/me", input); return response.data; }

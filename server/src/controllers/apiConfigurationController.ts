@@ -20,3 +20,14 @@ export async function createConfiguration(request: Request, response: Response, 
     response.status(201).json({ configuration });
   } catch (error) { next(error); }
 }
+
+export async function deleteConfiguration(request: Request, response: Response, next: NextFunction): Promise<void> {
+  try {
+    if (!request.auth) throw new AppError(401, "Authentication required", "AUTH_REQUIRED");
+    const result = await prisma.apiConfiguration.deleteMany({
+      where: { id: String(request.params.id), tenantId: request.auth.tenantId },
+    });
+    if (!result.count) throw new AppError(404, "Provider configuration not found", "CONFIGURATION_NOT_FOUND");
+    response.status(204).end();
+  } catch (error) { next(error); }
+}

@@ -142,6 +142,11 @@ model Tenant {
   savedSearches     SavedSearch[]
   reportSchedules   ReportSchedule[]
   savedDashboards   SavedDashboard[]
+  identityProviders IdentityProvider[]
+  scimCredential    ScimCredential?
+  governancePolicy  TenantGovernancePolicy?
+  legalHolds        LegalHold[]
+  providerReliability ProviderReliability[]
 }
 
 model Role {
@@ -176,7 +181,8 @@ model User {
   roleId                String
   email                 String           @unique
   name                  String
-  passwordHash          String
+  passwordHash          String?
+  scimExternalId        String?
   isActive              Boolean          @default(true)
   tokenVersion          Int              @default(0)
   passwordResetTokenHash String?         @unique
@@ -201,10 +207,58 @@ model User {
   savedDashboards       SavedDashboard[]
   activityLogs          ActivityLog[]
   apiConfigurations     ApiConfiguration[] @relation("ApiConfigurationOwner")
+  legalHoldsCreated     LegalHold[]      @relation("LegalHoldCreator")
   sessions              UserSession[]
   sentInvitations       UserInvitation[] @relation("InvitationSender")
   savedSearches         SavedSearch[]
   @@index([tenantId])
+  @@unique([tenantId, scimExternalId])
+}
+
+model IdentityProvider {
+  id             String          @id @default(cuid())
+  tenantId       String
+  providerKey    String
+  label          String
+  protocol       String
+  enabled        Boolean         @default(true)
+  configEncrypted String
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  tenant         Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  transactions   SsoTransaction[]
+  @@unique([tenantId, providerKey])
+  @@index([tenantId, enabled])
+}
+
+model SsoTransaction {
+  id               String           @id @default(cuid())
+  providerId       String
+  stateHash        String           @unique
+  nonce            String?
+  codeVerifierEncrypted String?
+  expiresAt        DateTime
+  createdAt        DateTime         @default(now())
+  provider         IdentityProvider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  @@index([expiresAt])
+}
+
+model SamlRequestCache {
+  key       String   @id
+  value     String
+  expiresAt DateTime
+  @@index([expiresAt])
+}
+
+model ScimCredential {
+  id         String    @id @default(cuid())
+  tenantId   String    @unique
+  tokenHash  String    @unique
+  tokenPrefix String
+  createdAt  DateTime  @default(now())
+  lastUsedAt DateTime?
+  disabledAt DateTime?
+  tenant     Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 }
 
 model AdminAccount {
@@ -309,6 +363,7 @@ model Investigation {
   reportSchedules ReportSchedule[]
   activityLogs   ActivityLog[]
   jobs           InvestigationJob[]
+  legalHolds     LegalHold[]
   domainResults  DomainIntelligenceResult[]
   ipResults      IpIntelligenceResult[]
   emailResults   EmailIntelligenceResult[]
@@ -428,6 +483,27 @@ model IntelligenceSource {
   updatedAt   DateTime     @updatedAt
   tenant      Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   @@index([tenantId, status])
+}
+
+model ProviderReliability {
+  id                        String   @id @default(cuid())
+  tenantId                  String
+  providerKey               String
+  providerName              String
+  attemptCount              Int      @default(0)
+  successCount              Int      @default(0)
+  failureCount              Int      @default(0)
+  corroboratedCount         Int      @default(0)
+  corroboratingSourceCount  Int      @default(0)
+  lastSuccessAt             DateTime?
+  lastFailureAt             DateTime?
+  lastObservedAt            DateTime @default(now())
+  createdAt                 DateTime @default(now())
+  updatedAt                 DateTime @updatedAt
+  tenant                    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, providerKey])
+  @@index([tenantId, lastObservedAt])
 }
 
 model Evidence {
@@ -745,6 +821,34 @@ model ActivityLog {
   @@index([tenantId, createdAt])
   @@index([investigationId])
   @@index([chainIndex])
+}
+
+model TenantGovernancePolicy {
+  id                 String   @id @default(cuid())
+  tenantId           String   @unique
+  dataRetentionDays  Int      @default(30)
+  auditRetentionDays Int      @default(365)
+  exportsEnabled     Boolean  @default(true)
+  maskPiiInExports   Boolean  @default(true)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  tenant             Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+}
+
+model LegalHold {
+  id             String         @id @default(cuid())
+  tenantId       String
+  investigationId String?
+  createdById    String?
+  reason         String
+  reference      String?
+  createdAt      DateTime       @default(now())
+  releasedAt     DateTime?
+  tenant         Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  investigation  Investigation? @relation(fields: [investigationId], references: [id], onDelete: Cascade)
+  createdBy      User?          @relation("LegalHoldCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  @@index([tenantId, releasedAt])
+  @@index([investigationId, releasedAt])
 }
 
 model ApiConfiguration {

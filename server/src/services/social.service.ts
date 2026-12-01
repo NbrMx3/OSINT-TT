@@ -3,6 +3,9 @@ import { InvestigationCategory, InvestigationStatus, Prisma, RoleName, TargetTyp
 import { prisma } from "../config/prisma";
 import { AppError } from "../utils/appError";
 import { collectGithubProfile, collectRedditProfile } from "./username.service";
+import { getProviderConfiguration, getProviderSecret } from "./provider-configuration.service";
+import { getGovernancePolicy } from "./governanceService";
+import { assessProviderSources } from "./providerReliability.service";
 
 type Platform = "github" | "reddit" | "youtube";
 type SourceStatus = "available" | "unavailable" | "not_requested";
@@ -34,19 +37,31 @@ export async function investigateSocial(input: { username: string; platforms: Pl
   await prisma.investigation.update({ where: { id: investigation.id }, data: { status: InvestigationStatus.RUNNING, progress: 10, startedAt: new Date(), failureReason: null } });
   try {
     const [github, reddit, youtube] = await Promise.all([
-      input.platforms.includes("github") ? collectGithub(username) : notRequested("GitHub public API"),
-      input.platforms.includes("reddit") ? collectReddit(username) : notRequested("Reddit public API"),
-      input.platforms.includes("youtube") ? collectYoutube(username) : notRequested("YouTube Data API"),
+      input.platforms.includes("github") ? collectGithub(username, input.tenantId) : notRequested("GitHub public API"),
+      input.platforms.includes("reddit") ? collectReddit(username, input.tenantId) : notRequested("Reddit public API"),
+      input.platforms.includes("youtube") ? collectYoutube(username, input.tenantId) : notRequested("YouTube Data API"),
     ]);
     const collectedAt = new Date().toISOString();
-    const sources = [github.source, reddit.source, youtube.source];
+    const rawSources = [github.source, reddit.source, youtube.source];
+    const profileLinks = (profiles: PublicProfile[]) => profiles.flatMap((profile) => [
+      profile.metadata.website,
+      profile.metadata.blog,
+      profile.metadata.externalUrl,
+    ].filter((value): value is string => typeof value === "string" && value.trim().length > 0));
+    const sourceAssessment = await assessProviderSources(input.tenantId, rawSources, {
+      "github-public-profile-api": profileLinks(github.profiles),
+      "reddit-public-profile-api": profileLinks(reddit.profiles),
+      "youtube-data-api": profileLinks(youtube.profiles),
+    });
+    const sources = sourceAssessment.sources;
     const profiles = [...github.profiles, ...reddit.profiles, ...youtube.profiles];
     const contentReferences = [...github.contentReferences, ...reddit.contentReferences, ...youtube.contentReferences];
-    const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+    const policy = await getGovernancePolicy(input.tenantId);
+    const expiresAt = new Date(Date.now() + policy.dataRetentionDays * 24 * 60 * 60 * 1000);
     const data = {
-      username, collectedAt, expiresAt: expiresAt.toISOString(), profiles, contentReferences, sources,
+      username, collectedAt, expiresAt: expiresAt.toISOString(), profiles, contentReferences, sources, sourceAssessment: sourceAssessment.assessment,
       confidenceNote: "Confidence describes only the public handle match returned by that platform. Matching handles do not establish that profiles belong to the same person.",
-      retentionNote: "Provider data is retained for up to 30 days and then automatically deleted.",
+      retentionNote: `Provider data is retained for up to ${policy.dataRetentionDays} days and then automatically deleted.`,
     };
     const contentHash = crypto.createHash("sha256").update(JSON.stringify(data)).digest("hex");
     const evidence = sources.filter((source) => source.status === "available" && source.url).map((source) => ({
@@ -78,8 +93,10 @@ export async function investigateSocial(input: { username: string; platforms: Pl
 }
 
 export async function getSocialResult(id: string, tenantId: string) {
+  const policy = await getGovernancePolicy(tenantId);
+  const cutoff = new Date(Date.now() - policy.dataRetentionDays * 24 * 60 * 60 * 1000);
   const result = await prisma.socialIntelligenceResult.findFirst({
-    where: { id, tenantId, expiresAt: { gt: new Date() } },
+    where: { id, tenantId, OR: [{ collectedAt: { gt: cutoff } }, { investigation: { legalHolds: { some: { releasedAt: null } } } }] },
     include: {
       investigation: { select: { id: true, name: true, status: true } },
       evidence: { select: { id: true, sourceUrl: true, title: true, contentHash: true, collectedAt: true } },
@@ -91,15 +108,17 @@ export async function getSocialResult(id: string, tenantId: string) {
 
 export async function listSocialHistory(tenantId: string, value?: string) {
   const username = value ? normalizeSocialUsername(value) : undefined;
+  const policy = await getGovernancePolicy(tenantId);
+  const cutoff = new Date(Date.now() - policy.dataRetentionDays * 24 * 60 * 60 * 1000);
   return prisma.socialIntelligenceResult.findMany({
-    where: { tenantId, expiresAt: { gt: new Date() }, ...(username ? { username } : {}) },
+    where: { tenantId, OR: [{ collectedAt: { gt: cutoff } }, { investigation: { legalHolds: { some: { releasedAt: null } } } }], ...(username ? { username } : {}) },
     select: { id: true, username: true, status: true, collectedAt: true, expiresAt: true, investigation: { select: { id: true, name: true, status: true } } },
     orderBy: { collectedAt: "desc" }, take: 50,
   });
 }
 
-async function collectGithub(username: string) {
-  const result = await collectGithubProfile(username, false);
+async function collectGithub(username: string, tenantId: string) {
+  const result = await collectGithubProfile(username, tenantId);
   const profiles = result.profiles as PublicProfile[];
   const contentReferences: ContentReference[] = [];
   const exactProfile = profiles.find((profile) => profile.username.toLowerCase() === username.toLowerCase());
@@ -126,8 +145,8 @@ async function collectGithub(username: string) {
   return { profiles, contentReferences, source: { ...result.source, collectedAt: result.source.collectedAt } as SocialSourceReference };
 }
 
-async function collectReddit(username: string) {
-  const result = await collectRedditProfile(username);
+async function collectReddit(username: string, tenantId: string) {
+  const result = await collectRedditProfile(username, tenantId);
   const profiles = result.profiles as PublicProfile[];
   return {
     profiles,
@@ -141,16 +160,16 @@ async function collectReddit(username: string) {
   };
 }
 
-async function collectYoutube(username: string) {
+async function collectYoutube(username: string, tenantId: string) {
   const collectedAt = new Date().toISOString();
   const handle = username.replace(/^@/, "");
   const profileUrl = `https://www.youtube.com/@${encodeURIComponent(handle)}`;
-  const apiKey = process.env.YOUTUBE_API_KEY;
-  if (!apiKey) return {
-    profiles: [] as PublicProfile[], contentReferences: [] as ContentReference[],
-    source: { name: "YouTube Data API", url: profileUrl, status: "unavailable" as const, collectedAt, detail: "YOUTUBE_API_KEY is not configured." },
-  };
   try {
+    const apiKey = getProviderSecret(await getProviderConfiguration(tenantId, "YouTube"), "apiKey");
+    if (!apiKey) return {
+      profiles: [] as PublicProfile[], contentReferences: [] as ContentReference[],
+      source: { name: "YouTube Data API", url: profileUrl, status: "unavailable" as const, collectedAt, detail: "YouTube credentials are not configured in encrypted provider settings." },
+    };
     const channelUrl = new URL("https://youtube.googleapis.com/youtube/v3/channels");
     channelUrl.search = new URLSearchParams({ part: "snippet,statistics,contentDetails", forHandle: handle, key: apiKey }).toString();
     const channelData = await requestJson<{ items?: Array<Record<string, unknown>> }>(channelUrl, { accept: "application/json" }, 512 * 1024);

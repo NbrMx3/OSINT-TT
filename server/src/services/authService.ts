@@ -32,9 +32,18 @@ export async function registerUser(input: { name: string; email: string; passwor
 
 export async function loginUser(input: { email: string; password: string }, metadata?: SessionMetadata): Promise<AuthLoginResult> {
   const user = await prisma.user.findUnique({ where: { email: input.email.toLowerCase() }, include: publicUserInclude });
-  if (!user || !user.isActive || !(await bcrypt.compare(input.password, user.passwordHash))) throw new AppError(401, "Invalid email or password", "INVALID_CREDENTIALS");
+  if (!user || !user.isActive || !user.passwordHash || !(await bcrypt.compare(input.password, user.passwordHash))) throw new AppError(401, "Invalid email or password", "INVALID_CREDENTIALS");
   await prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
   await recordAudit({ tenantId: user.tenantId, userId: user.id, action: "AUTH_LOGIN", entityType: "User", entityId: user.id });
+  if (user.mfaEnabled) return { mfaRequired: true, challengeToken: createMfaChallenge("user", user.id, user.tokenVersion) };
+  return { user: toPublicUser(user), token: await issueAccessToken(user, metadata) };
+}
+
+export async function authenticateFederatedUser(email: string, tenantId: string, metadata?: SessionMetadata): Promise<AuthLoginResult> {
+  const user = await prisma.user.findUnique({ where: { email: email.trim().toLowerCase() }, include: publicUserInclude });
+  if (!user || user.tenantId !== tenantId || !user.isActive) throw new AppError(401, "This identity is not provisioned for the workspace", "SSO_USER_NOT_PROVISIONED");
+  await prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
+  await recordAudit({ tenantId: user.tenantId, userId: user.id, action: "AUTH_SSO_LOGIN", entityType: "User", entityId: user.id });
   if (user.mfaEnabled) return { mfaRequired: true, challengeToken: createMfaChallenge("user", user.id, user.tokenVersion) };
   return { user: toPublicUser(user), token: await issueAccessToken(user, metadata) };
 }
@@ -75,7 +84,7 @@ export async function revokeUserSession(userId: string, sessionId: string, tenan
 
 export async function changeUserPassword(userId: string, tenantId: string, currentPassword: string, newPassword: string): Promise<void> {
   const user = await prisma.user.findFirst({ where: { id: userId, tenantId, isActive: true } });
-  if (!user || !(await bcrypt.compare(currentPassword, user.passwordHash))) throw new AppError(401, "Current password is incorrect", "CURRENT_PASSWORD_INVALID");
+  if (!user || !user.passwordHash || !(await bcrypt.compare(currentPassword, user.passwordHash))) throw new AppError(401, "This account does not have a local password", "CURRENT_PASSWORD_INVALID");
   if (currentPassword === newPassword) throw new AppError(400, "New password must be different", "PASSWORD_UNCHANGED");
   await prisma.user.update({ where: { id: userId }, data: { passwordHash: await bcrypt.hash(newPassword, env.bcryptRounds), tokenVersion: { increment: 1 } } });
   await prisma.userSession.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } });
@@ -119,7 +128,7 @@ export async function disableUserMfa(userId: string, tenantId: string, code: str
 
 export async function requestPasswordReset(email: string): Promise<string | undefined> {
   const user = await prisma.user.findUnique({ where: { email: email.toLowerCase() } });
-  if (!user) return undefined;
+  if (!user?.passwordHash) return undefined;
   const rawToken = crypto.randomBytes(32).toString("hex");
   const tokenHash = hashToken(rawToken);
   await prisma.user.update({ where: { id: user.id }, data: { passwordResetTokenHash: tokenHash, passwordResetExpiresAt: new Date(Date.now() + 30 * 60 * 1000) } });

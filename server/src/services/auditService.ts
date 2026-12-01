@@ -74,11 +74,12 @@ export async function verifyAuditChain(): Promise<{ valid: boolean; entries: num
     where: { chainIndex: { not: null } },
     orderBy: { chainIndex: "asc" },
   });
-  let previousHash = "GENESIS";
+  let previousHash = entries[0]?.chainIndex === 1 ? "GENESIS" : entries[0]?.previousHash ?? "GENESIS";
+  let previousIndex: number | null = null;
   for (const entry of entries) {
     const payload = {
       chainIndex: entry.chainIndex,
-      previousHash,
+      previousHash: entry.previousHash ?? "GENESIS",
       tenantId: entry.tenantId ?? null,
       userId: entry.userId ?? null,
       investigationId: entry.investigationId ?? null,
@@ -92,10 +93,13 @@ export async function verifyAuditChain(): Promise<{ valid: boolean; entries: num
       createdAt: entry.createdAt.toISOString(),
     };
     const expected = crypto.createHash("sha256").update(canonicalStringify(payload)).digest("hex");
-    if (entry.previousHash !== previousHash || entry.integrityHash !== expected) {
+    const linkBroken = entry.chainIndex === 1 && entry.previousHash !== "GENESIS"
+      || previousIndex !== null && entry.chainIndex === previousIndex + 1 && entry.previousHash !== previousHash;
+    if (linkBroken || entry.integrityHash !== expected) {
       return { valid: false, entries: entries.length, firstInvalidIndex: entry.chainIndex };
     }
     previousHash = entry.integrityHash ?? "";
+    previousIndex = entry.chainIndex;
   }
   return { valid: true, entries: entries.length, firstInvalidIndex: null };
 }

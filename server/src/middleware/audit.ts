@@ -1,16 +1,18 @@
 import crypto from "node:crypto";
 import type { Request, RequestHandler } from "express";
 import { appendAuditLog } from "../services/auditService";
+import { logger } from "../services/observabilityService";
 
 export const auditRequest: RequestHandler = (request, response, next) => {
   const startedAt = process.hrtime.bigint();
-  const requestId = request.header("x-request-id")?.trim() || crypto.randomUUID();
+  const requestId = request.requestId ?? crypto.randomUUID();
   request.requestId = requestId;
   response.setHeader("x-request-id", requestId);
 
   response.on("finish", () => {
     if (!request.path.startsWith("/api") && !request.originalUrl.startsWith("/api")) return;
     if (request.originalUrl === "/api/health") return;
+    if (request.method === "DELETE" && request.path === "/api/governance/tenant") return;
 
     const action = classifyAction(request);
     void appendAuditLog({
@@ -35,7 +37,7 @@ export const auditRequest: RequestHandler = (request, response, next) => {
       userAgent: request.get("user-agent") ?? undefined,
       requestId,
     }).catch((error: unknown) => {
-      console.error("Unable to append audit log:", error instanceof Error ? error.message : error);
+      logger.error({ err: error, requestId }, "Unable to append audit log");
     });
   });
 

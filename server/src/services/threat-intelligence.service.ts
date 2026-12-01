@@ -4,6 +4,7 @@ import { InvestigationCategory, InvestigationStatus, Prisma, RoleName, TargetTyp
 import { prisma } from "../config/prisma";
 import { decryptSecret } from "../utils/secretCrypto";
 import { AppError } from "../utils/appError";
+import { assessProviderSources } from "./providerReliability.service";
 
 export type IndicatorType = "ip" | "domain" | "url" | "hash";
 type ProviderStatus = "available" | "unavailable" | "not_supported";
@@ -85,7 +86,13 @@ export async function investigateThreat(input: { indicator: string; tenantId: st
 
   await prisma.investigation.update({ where: { id: investigation.id }, data: { status: InvestigationStatus.RUNNING, progress: 10, startedAt: new Date(), failureReason: null } });
   try {
-    const data = await collectThreatIntelligence(normalized.indicator, normalized.indicatorType, input.tenantId);
+    const collected = await collectThreatIntelligence(normalized.indicator, normalized.indicatorType, input.tenantId);
+    const sourceAssessment = await assessProviderSources(input.tenantId, collected.sources, Object.fromEntries(
+      collected.providerResults
+        .filter((provider) => provider.classification !== "unknown")
+        .map((provider) => [provider.provider, [`classification:${provider.classification}`]]),
+    ));
+    const data = { ...collected, sources: sourceAssessment.sources, sourceAssessment: sourceAssessment.assessment };
     const contentHash = crypto.createHash("sha256").update(JSON.stringify(data)).digest("hex");
     const evidence = data.sources.filter((source) => source.status === "available").map((source) => ({
       tenantId: input.tenantId, sourceUrl: source.url, title: `${source.provider} threat intelligence for ${normalized.indicator}`,
@@ -158,7 +165,7 @@ async function collectThreatIntelligence(indicator: string, indicatorType: Indic
 }
 
 async function collectVirusTotal(indicator: string, type: IndicatorType, configs: Map<string, Record<string, unknown>>): Promise<ProviderResult> {
-  const key = providerKey("VirusTotal", "VIRUSTOTAL_API_KEY", configs);
+  const key = providerKey("VirusTotal", configs);
   const path = type === "ip" ? `ip_addresses/${encodeURIComponent(indicator)}` : type === "domain" ? `domains/${encodeURIComponent(indicator)}` : type === "hash" ? `files/${encodeURIComponent(indicator)}` : `urls/${Buffer.from(indicator).toString("base64url")}`;
   return providerJson("VirusTotal", indicator, `https://www.virustotal.com/api/v3/${path}`, key, (payload) => {
     const attributes = record(record(payload).data).attributes;
@@ -171,7 +178,7 @@ async function collectVirusTotal(indicator: string, type: IndicatorType, configs
 
 async function collectAbuseIpDb(indicator: string, type: IndicatorType, configs: Map<string, Record<string, unknown>>): Promise<ProviderResult> {
   if (type !== "ip") return unsupported("AbuseIPDB", indicator, "AbuseIPDB supports IP address checks only.");
-  const key = providerKey("AbuseIPDB", "ABUSEIPDB_API_KEY", configs);
+  const key = providerKey("AbuseIPDB", configs);
   return providerJson("AbuseIPDB", indicator, `https://api.abuseipdb.com/api/v2/check?ipAddress=${encodeURIComponent(indicator)}&maxAgeInDays=90`, key, (payload) => {
     const data = record(record(payload).data);
     const score = typeof data.abuseConfidenceScore === "number" ? data.abuseConfidenceScore : null;
@@ -180,7 +187,7 @@ async function collectAbuseIpDb(indicator: string, type: IndicatorType, configs:
 }
 
 async function collectOtx(indicator: string, type: IndicatorType, configs: Map<string, Record<string, unknown>>): Promise<ProviderResult> {
-  const key = providerKey("AlienVault OTX", "OTX_API_KEY", configs);
+  const key = providerKey("AlienVault OTX", configs);
   const otxType = type === "hash" ? "file" : type;
   return providerJson("AlienVault OTX", indicator, `https://otx.alienvault.com/api/v1/indicators/${otxType}/${encodeURIComponent(indicator)}/general`, key, (payload) => {
     const data = record(payload);
@@ -191,7 +198,7 @@ async function collectOtx(indicator: string, type: IndicatorType, configs: Map<s
 
 async function collectShodan(indicator: string, type: IndicatorType, configs: Map<string, Record<string, unknown>>): Promise<ProviderResult> {
   if (type !== "ip") return unsupported("Shodan", indicator, "Shodan host intelligence supports IP address lookups only.");
-  const key = providerKey("Shodan", "SHODAN_API_KEY", configs);
+  const key = providerKey("Shodan", configs);
   const sourceUrl = `https://api.shodan.io/shodan/host/${encodeURIComponent(indicator)}`;
   const requestUrl = key ? `${sourceUrl}?key=${encodeURIComponent(key)}` : sourceUrl;
   return providerJson("Shodan", indicator, requestUrl, key, (payload) => {
@@ -264,9 +271,9 @@ async function providerConfigs(tenantId: string): Promise<Map<string, Record<str
   return result;
 }
 
-function providerKey(provider: string, environmentName: string, configs: Map<string, Record<string, unknown>>): string | undefined {
+function providerKey(provider: string, configs: Map<string, Record<string, unknown>>): string | undefined {
   const configured = configs.get(provider)?.apiKey;
-  return typeof configured === "string" && configured ? configured : process.env[environmentName] || undefined;
+  return typeof configured === "string" && configured.trim() ? configured : undefined;
 }
 function targetType(type: IndicatorType): TargetType { return type === "ip" ? TargetType.IP : type === "domain" ? TargetType.DOMAIN : type === "url" ? TargetType.WEBSITE : TargetType.HASH; }
 function record(value: unknown): Record<string, any> { return typeof value === "object" && value !== null ? value as Record<string, any> : {}; }

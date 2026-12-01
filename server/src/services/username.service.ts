@@ -2,6 +2,8 @@ import crypto from "node:crypto";
 import { InvestigationCategory, InvestigationStatus, Prisma, RoleName, TargetType } from "@prisma/client";
 import { prisma } from "../config/prisma";
 import { AppError } from "../utils/appError";
+import { getProviderConfiguration, getProviderSecret } from "./provider-configuration.service";
+import { assessProviderSources } from "./providerReliability.service";
 
 type Platform = "github" | "reddit";
 type SourceStatus = "available" | "unavailable" | "not_requested";
@@ -29,17 +31,27 @@ export async function investigateUsername(input: { username: string; tenantId: s
   await prisma.investigation.update({ where: { id: investigation.id }, data: { status: InvestigationStatus.RUNNING, progress: 10, startedAt: new Date(), failureReason: null } });
   try {
     const [github, reddit] = await Promise.all([
-      input.platforms.includes("github") ? collectGithubProfile(username) : notRequested("GitHub public profile"),
-      input.platforms.includes("reddit") ? collectRedditProfile(username) : notRequested("Reddit public profile"),
+      input.platforms.includes("github") ? collectGithubProfile(username, input.tenantId) : notRequested("GitHub public profile"),
+      input.platforms.includes("reddit") ? collectRedditProfile(username, input.tenantId) : notRequested("Reddit public profile"),
     ]);
     const collectedAt = new Date().toISOString();
     const profiles = [...github.profiles, ...reddit.profiles];
-    const sources = [github.source, reddit.source];
+    const rawSources = [github.source, reddit.source];
+    const profileLinks = (profiles: Array<Record<string, unknown>>) => profiles.flatMap((profile) => {
+      const metadata = profile.metadata && typeof profile.metadata === "object" ? profile.metadata as Record<string, unknown> : {};
+      return [metadata.website, metadata.blog].filter((value): value is string => typeof value === "string" && value.trim().length > 0);
+    });
+    const sourceAssessment = await assessProviderSources(input.tenantId, rawSources, {
+      "github-public-profile-api": profileLinks(github.profiles),
+      "reddit-public-profile-api": profileLinks(reddit.profiles),
+    });
+    const sources = sourceAssessment.sources;
     const data = {
       username,
       collectedAt,
       profiles,
       sources,
+      sourceAssessment: sourceAssessment.assessment,
       confidenceMethod: "Confidence measures the public profile handle match only; it does not establish that profiles on different platforms belong to the same person.",
     };
     const contentHash = crypto.createHash("sha256").update(JSON.stringify(data)).digest("hex");
@@ -68,13 +80,14 @@ export async function listUsernameHistory(tenantId: string, value?: string) {
   return prisma.usernameIntelligenceResult.findMany({ where: { tenantId, ...(username ? { username } : {}) }, select: { id: true, username: true, status: true, collectedAt: true, investigation: { select: { id: true, name: true, status: true } } }, orderBy: { collectedAt: "desc" }, take: 50 });
 }
 
-export async function collectGithubProfile(username: string, useToken = true) {
+export async function collectGithubProfile(username: string, tenantId: string) {
   const collectedAt = new Date().toISOString();
   const profileUrl = `https://github.com/${encodeURIComponent(username)}`;
   const apiUrl = `https://api.github.com/users/${encodeURIComponent(username)}`;
   const headers: Record<string, string> = { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "OSINT-X/1.0" };
-  if (useToken && process.env.GITHUB_API_TOKEN) headers.authorization = `Bearer ${process.env.GITHUB_API_TOKEN}`;
   try {
+    const token = getProviderSecret(await getProviderConfiguration(tenantId, "GitHub"), "apiKey");
+    if (token) headers.authorization = `Bearer ${token}`;
     const response = await fetch(apiUrl, { headers, redirect: "error", signal: AbortSignal.timeout(8000) });
     if (response.status === 404) return searchGithubUsers(username, headers, collectedAt);
     if (!response.ok) throw new Error(`GitHub returned HTTP ${response.status}`);
@@ -109,15 +122,16 @@ async function searchGithubUsers(username: string, headers: Record<string, strin
   }
 }
 
-export async function collectRedditProfile(username: string) {
+export async function collectRedditProfile(username: string, tenantId: string) {
   const collectedAt = new Date().toISOString();
   const profileUrl = `https://www.reddit.com/user/${encodeURIComponent(username)}/`;
-  const clientId = process.env.REDDIT_CLIENT_ID;
-  const clientSecret = process.env.REDDIT_CLIENT_SECRET;
-  const userAgent = process.env.REDDIT_USER_AGENT;
   if (process.env.REDDIT_DATA_API_APPROVED !== "true") return { profiles: [] as Array<Record<string, unknown>>, source: { name: "Reddit public profile API", url: profileUrl, status: "unavailable" as const, collectedAt, detail: "Reddit API access is disabled until the application has confirmed current written approval and terms-compliant use." } };
-  if (!clientId || !clientSecret || !userAgent) return { profiles: [] as Array<Record<string, unknown>>, source: { name: "Reddit public profile API", url: profileUrl, status: "unavailable" as const, collectedAt, detail: "Reddit OAuth app credentials and a registered user agent are not configured." } };
   try {
+    const config = await getProviderConfiguration(tenantId, "Reddit");
+    const clientId = getProviderSecret(config, "clientId");
+    const clientSecret = getProviderSecret(config, "clientSecret");
+    const userAgent = getProviderSecret(config, "userAgent");
+    if (!clientId || !clientSecret || !userAgent) return { profiles: [] as Array<Record<string, unknown>>, source: { name: "Reddit public profile API", url: profileUrl, status: "unavailable" as const, collectedAt, detail: "Reddit OAuth credentials and registered user agent are not configured in encrypted provider settings." } };
     const tokenResponse = await fetch("https://www.reddit.com/api/v1/access_token", { method: "POST", redirect: "error", headers: { authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`, "content-type": "application/x-www-form-urlencoded", "user-agent": userAgent }, body: new URLSearchParams({ grant_type: "client_credentials" }), signal: AbortSignal.timeout(8000) });
     if (!tokenResponse.ok) throw new Error(`Reddit OAuth returned HTTP ${tokenResponse.status}`);
     const tokenData = await tokenResponse.json() as { access_token?: string };
