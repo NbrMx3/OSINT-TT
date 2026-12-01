@@ -1,13 +1,24 @@
 import { EntityType, Prisma } from "@prisma/client";
 import { prisma } from "../config/prisma";
 import { AppError } from "../utils/appError";
+import { buildResolutionMetadata, findResolutionCandidates, normalizeAliases, normalizeEntityValue } from "./entityResolution";
 
 type EntityInput = { type: EntityType; value: string; name?: string; metadata?: Record<string, unknown>; investigationId?: string };
 type RelationshipInput = { fromEntityId: string; toEntityId: string; type: string; confidence: number; sourceReferences?: unknown[]; evidenceQuality?: number; corroborationScore?: number; freshnessScore?: number; metadata?: Record<string, unknown> };
 
 export async function listGraph(tenantId: string, investigationId?: string, type?: EntityType) {
+  const relatedEntityIds = investigationId
+    ? await prisma.relationship.findMany({
+      where: { tenantId, investigationId },
+      select: { fromEntityId: true, toEntityId: true },
+    }).then((items) => [...new Set(items.flatMap((item) => [item.fromEntityId, item.toEntityId]))])
+    : [];
   const entities = await prisma.entity.findMany({
-    where: { tenantId, ...(investigationId ? { investigationId } : {}), ...(type ? { type } : {}) },
+    where: {
+      tenantId,
+      ...(investigationId ? { OR: [{ investigationId }, { id: { in: relatedEntityIds } }] } : {}),
+      ...(type ? { type } : {}),
+    },
     include: { findings: { select: { id: true, title: true, severity: true } }, relationshipsFrom: { include: { toEntity: true, evidence: true } }, relationshipsTo: { include: { fromEntity: true, evidence: true } } },
     orderBy: { updatedAt: "desc" }, take: 1000,
   });
@@ -17,17 +28,47 @@ export async function listGraph(tenantId: string, investigationId?: string, type
     include: { fromEntity: true, toEntity: true, evidence: { select: { id: true, sourceUrl: true, title: true, contentHash: true, collectedAt: true } } },
     orderBy: { confidence: "desc" }, take: 2000,
   });
-  return { entities, relationships };
+  return { entities, relationships, resolutionCandidates: findResolutionCandidates(entities) };
 }
 
 export async function createEntity(tenantId: string, input: EntityInput) {
-  const value = input.value.trim();
+  const value = normalizeEntityValue(input.type, input.value);
   if (!value || value.length > 2048) throw new AppError(400, "Entity value is required and must be 2048 characters or fewer", "INVALID_ENTITY");
-  const existing = await prisma.entity.findFirst({ where: { tenantId, type: input.type, value }, orderBy: { createdAt: "asc" } });
+  const existing = input.type === EntityType.PERSON
+    ? null
+    : await prisma.entity.findFirst({ where: { tenantId, type: input.type, value: { equals: value, mode: "insensitive" } }, orderBy: { createdAt: "asc" } });
+  const inputMetadata = input.metadata ?? {};
+  const aliases = normalizeAliases(input.type, value, [
+    ...(Array.isArray(inputMetadata.aliases) ? inputMetadata.aliases.filter((alias): alias is string => typeof alias === "string") : []),
+    ...(input.value.trim() !== value ? [input.value.trim()] : []),
+  ]);
+  const resolution = buildResolutionMetadata(input.type, value, aliases);
   if (existing) {
-    return prisma.entity.update({ where: { id: existing.id }, data: { name: input.name ?? existing.name, ...(input.metadata ? { metadata: input.metadata as Prisma.InputJsonValue } : {}), ...(input.investigationId ? { investigationId: input.investigationId } : {}) } });
+    const existingMetadata = record(existing.metadata);
+    const existingAliases = Array.isArray(existingMetadata.aliases) ? existingMetadata.aliases.filter((alias): alias is string => typeof alias === "string") : [];
+    const mergedAliases = normalizeAliases(input.type, value, [...existingAliases, ...aliases]);
+    const investigationIds = [...new Set([
+      ...(Array.isArray(existingMetadata.investigationIds) ? existingMetadata.investigationIds.filter((id): id is string => typeof id === "string") : []),
+      ...(existing.investigationId ? [existing.investigationId] : []),
+      ...(input.investigationId ? [input.investigationId] : []),
+    ])];
+    return prisma.entity.update({ where: { id: existing.id }, data: {
+      name: input.name ?? existing.name,
+      metadata: {
+        ...existingMetadata,
+        ...inputMetadata,
+        aliases: mergedAliases,
+        investigationIds,
+        resolution: buildResolutionMetadata(input.type, value, mergedAliases),
+      } as Prisma.InputJsonValue,
+      ...(!existing.investigationId && input.investigationId ? { investigationId: input.investigationId } : {}),
+    } });
   }
-  return prisma.entity.create({ data: { tenantId, type: input.type, value, name: input.name, metadata: input.metadata as Prisma.InputJsonValue | undefined, investigationId: input.investigationId } });
+  return prisma.entity.create({ data: {
+    tenantId, type: input.type, value, name: input.name,
+    metadata: { ...inputMetadata, aliases, resolution } as Prisma.InputJsonValue,
+    investigationId: input.investigationId,
+  } });
 }
 
 export async function createRelationship(tenantId: string, investigationId: string | undefined, input: RelationshipInput) {
@@ -54,7 +95,7 @@ export async function correlateInvestigation(tenantId: string, investigationId?:
   const created: { entities: number; relationships: number } = { entities: 0, relationships: 0 };
   const entityCache = new Map<string, string>();
   const ensure = async (type: EntityType, value: string, metadata: Record<string, unknown>, source: string) => {
-    const key = `${type}:${value.toLowerCase()}`;
+    const key = `${type}:${normalizeEntityValue(type, value)}`;
     const cached = entityCache.get(key);
     if (cached) return cached;
     const entity = await createEntity(tenantId, { type, value, metadata, investigationId });
@@ -62,8 +103,21 @@ export async function correlateInvestigation(tenantId: string, investigationId?:
     if (entity.createdAt.getTime() === entity.updatedAt.getTime()) created.entities += 1;
     return entity.id;
   };
-  const link = async (from: string, to: string, type: string, source: string, evidenceQuality = 0.7, freshnessScore = 0.8) => {
-    const relationship = await createRelationship(tenantId, investigationId, { fromEntityId: from, toEntityId: to, type, confidence: confidenceScore(0.9, evidenceQuality, 0.5, freshnessScore), sourceReferences: [{ source, collectedAt: new Date().toISOString() }], evidenceQuality, corroborationScore: 0.5, freshnessScore, metadata: { attribution: source, identityWarning: "This relationship does not establish that entities belong to the same person or organisation." } });
+  const link = async (from: string, to: string, type: string, source: string, evidenceQuality = 0.7, freshnessScore = 0.8, explanation: Record<string, unknown> = {}) => {
+    const corroborationScore = 0;
+    const confidence = confidenceScore(0.9, evidenceQuality, corroborationScore, freshnessScore);
+    const relationship = await createRelationship(tenantId, investigationId, {
+      fromEntityId: from, toEntityId: to, type, confidence,
+      sourceReferences: [{ source, collectedAt: new Date().toISOString() }],
+      evidenceQuality, corroborationScore, freshnessScore,
+      metadata: {
+        attribution: source,
+        confidenceFactors: { sourceReliability: 0.9, evidenceQuality, corroboration: corroborationScore, freshness: freshnessScore, weights: { sourceReliability: 0.35, evidenceQuality: 0.3, corroboration: 0.2, freshness: 0.15 } },
+        rationale: `Confidence ${confidence} combines recorded source reliability, evidence quality, corroboration, and freshness.`,
+        identityWarning: "This relationship does not establish that entities belong to the same person or organisation.",
+        ...explanation,
+      },
+    });
     if (relationship.createdAt) created.relationships += 1;
   };
 
@@ -89,6 +143,15 @@ export async function correlateInvestigation(tenantId: string, investigationId?:
       const asnId = await ensure(EntityType.ASN, String(asn), {}, "IP Geolocation");
       await link(ipId, asnId, "announced_by", "IP Geolocation");
     }
+    const organization = text(record(record(data.geolocation).data).organisation);
+    if (organization) {
+      const organizationId = await ensure(EntityType.ORGANIZATION, organization, {}, "IP Geolocation");
+      await link(ipId, organizationId, "network_associated_with_organization", "IP Geolocation", 0.6, 0.7, {
+        matchMethod: "network_registration_organization",
+        rationale: "The geolocation provider associates this network with the organization; this does not establish end-user ownership.",
+        identityWarning: "Network organization data usually identifies an ISP or network operator, not an IP address user.",
+      });
+    }
   }
   const emails = await prisma.emailIntelligenceResult.findMany({ where: { tenantId, ...scope }, select: { email: true, data: true } });
   for (const result of emails) {
@@ -102,6 +165,32 @@ export async function correlateInvestigation(tenantId: string, investigationId?:
     for (const profile of records(record(result.data).profiles)) {
       const url = typeof profile.profileUrl === "string" ? profile.profileUrl : null;
       if (url) await link(usernameId, await ensure(EntityType.PUBLIC_PROFILE, url, { platform: profile.platform ?? null }, "Username Intelligence"), "matches_public_profile", "Username Intelligence");
+      const company = text(record(profile.metadata).company);
+      if (company) {
+        const organizationId = await ensure(EntityType.ORGANIZATION, company, {}, "Username Intelligence");
+        await link(usernameId, organizationId, "profile_claims_organization", "Username Intelligence", 0.6, 0.7, {
+          matchMethod: "profile_company_claim",
+          rationale: "Organization name was self-reported in public profile metadata; the association is unverified.",
+          identityWarning: "A profile's company field does not prove employment or organizational affiliation.",
+        });
+      }
+    }
+  }
+  const social = await prisma.socialIntelligenceResult.findMany({ where: { tenantId, ...scope }, select: { username: true, data: true } });
+  for (const result of social) {
+    const usernameId = await ensure(EntityType.USERNAME, result.username, {}, "Social Intelligence");
+    for (const profile of records(record(result.data).profiles)) {
+      const url = typeof profile.profileUrl === "string" ? profile.profileUrl : null;
+      if (url) await link(usernameId, await ensure(EntityType.PUBLIC_PROFILE, url, { platform: profile.platform ?? null }, "Social Intelligence"), "matches_public_profile", "Social Intelligence");
+      const company = text(record(profile.metadata).company);
+      if (company) {
+        const organizationId = await ensure(EntityType.ORGANIZATION, company, {}, "Social Intelligence");
+        await link(usernameId, organizationId, "profile_claims_organization", "Social Intelligence", 0.6, 0.7, {
+          matchMethod: "profile_company_claim",
+          rationale: "Organization name was self-reported in public profile metadata; the association is unverified.",
+          identityWarning: "A profile's company field does not prove employment or organizational affiliation.",
+        });
+      }
     }
   }
   const websites = await prisma.websiteIntelligenceResult.findMany({ where: { tenantId, ...scope }, select: { url: true, data: true } });
@@ -134,3 +223,4 @@ function clamp(value: number) { return Math.max(0, Math.min(1, Number.isFinite(v
 function record(value: unknown): Record<string, unknown> { return typeof value === "object" && value !== null ? value as Record<string, unknown> : {}; }
 function strings(value: unknown): string[] { return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []; }
 function records(value: unknown): Array<Record<string, unknown>> { return Array.isArray(value) ? value.map(record) : []; }
+function text(value: unknown): string { return typeof value === "string" ? value.trim() : ""; }
