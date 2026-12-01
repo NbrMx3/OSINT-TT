@@ -3,6 +3,7 @@ import { InvestigationCategory, InvestigationStatus, Prisma, RoleName, TargetTyp
 import { prisma } from "../config/prisma";
 import { AppError } from "../utils/appError";
 import { getProviderConfiguration, getProviderSecret } from "./provider-configuration.service";
+import { assessProviderSources } from "./providerReliability.service";
 
 type Platform = "github" | "reddit";
 type SourceStatus = "available" | "unavailable" | "not_requested";
@@ -35,12 +36,22 @@ export async function investigateUsername(input: { username: string; tenantId: s
     ]);
     const collectedAt = new Date().toISOString();
     const profiles = [...github.profiles, ...reddit.profiles];
-    const sources = [github.source, reddit.source];
+    const rawSources = [github.source, reddit.source];
+    const profileLinks = (profiles: Array<Record<string, unknown>>) => profiles.flatMap((profile) => {
+      const metadata = profile.metadata && typeof profile.metadata === "object" ? profile.metadata as Record<string, unknown> : {};
+      return [metadata.website, metadata.blog].filter((value): value is string => typeof value === "string" && value.trim().length > 0);
+    });
+    const sourceAssessment = await assessProviderSources(input.tenantId, rawSources, {
+      "github-public-profile-api": profileLinks(github.profiles),
+      "reddit-public-profile-api": profileLinks(reddit.profiles),
+    });
+    const sources = sourceAssessment.sources;
     const data = {
       username,
       collectedAt,
       profiles,
       sources,
+      sourceAssessment: sourceAssessment.assessment,
       confidenceMethod: "Confidence measures the public profile handle match only; it does not establish that profiles on different platforms belong to the same person.",
     };
     const contentHash = crypto.createHash("sha256").update(JSON.stringify(data)).digest("hex");

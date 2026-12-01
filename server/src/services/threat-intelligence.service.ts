@@ -4,6 +4,7 @@ import { InvestigationCategory, InvestigationStatus, Prisma, RoleName, TargetTyp
 import { prisma } from "../config/prisma";
 import { decryptSecret } from "../utils/secretCrypto";
 import { AppError } from "../utils/appError";
+import { assessProviderSources } from "./providerReliability.service";
 
 export type IndicatorType = "ip" | "domain" | "url" | "hash";
 type ProviderStatus = "available" | "unavailable" | "not_supported";
@@ -85,7 +86,13 @@ export async function investigateThreat(input: { indicator: string; tenantId: st
 
   await prisma.investigation.update({ where: { id: investigation.id }, data: { status: InvestigationStatus.RUNNING, progress: 10, startedAt: new Date(), failureReason: null } });
   try {
-    const data = await collectThreatIntelligence(normalized.indicator, normalized.indicatorType, input.tenantId);
+    const collected = await collectThreatIntelligence(normalized.indicator, normalized.indicatorType, input.tenantId);
+    const sourceAssessment = await assessProviderSources(input.tenantId, collected.sources, Object.fromEntries(
+      collected.providerResults
+        .filter((provider) => provider.classification !== "unknown")
+        .map((provider) => [provider.provider, [`classification:${provider.classification}`]]),
+    ));
+    const data = { ...collected, sources: sourceAssessment.sources, sourceAssessment: sourceAssessment.assessment };
     const contentHash = crypto.createHash("sha256").update(JSON.stringify(data)).digest("hex");
     const evidence = data.sources.filter((source) => source.status === "available").map((source) => ({
       tenantId: input.tenantId, sourceUrl: source.url, title: `${source.provider} threat intelligence for ${normalized.indicator}`,

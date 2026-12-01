@@ -8,6 +8,7 @@ import { collectDnsRecords } from "./dns.service";
 import { collectRdap } from "./rdap.service";
 import type { DomainCollectionResult, DomainSourceReference } from "../types/domain";
 import { fetchPublicUrl } from "../utils/publicFetch";
+import { assessProviderSources } from "./providerReliability.service";
 
 export function normalizeDomain(value: string): string { const domain = value.trim().toLowerCase().replace(/^https?:\/\//, "").split("/")[0].replace(/\.$/, ""); if (!isValidDomain(domain)) throw new AppError(400, "Enter a valid public domain name", "INVALID_DOMAIN"); return domain; }
 export function isValidDomain(domain: string): boolean { return domain.length <= 253 && /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(domain); }
@@ -20,11 +21,17 @@ export async function investigateDomain(input: { domain: string; tenantId: strin
   await prisma.investigation.update({ where: { id: investigation.id }, data: { status: InvestigationStatus.RUNNING, progress: 10, startedAt: new Date(), failureReason: null } });
   try {
     const [rdap, dns, certificates, website, reputation] = await Promise.all([collectRdap(domain), collectDnsRecords(domain), collectCertificates(domain), collectWebsiteMetadata(domain), collectDomainReputation(domain, input.tenantId)]);
-    const sources = [rdap.source, dns.source, certificates.source, website.source, reputation.source];
+    const rawSources = [rdap.source, dns.source, certificates.source, website.source, reputation.source];
+    const sourceAssessment = await assessProviderSources(input.tenantId, rawSources, {
+      rdap: Array.isArray(rdap.data?.nameservers) ? rdap.data.nameservers : [],
+      "public-dns-resolver": [...dns.ns.values, ...dns.associatedIps],
+    });
+    const sources = sourceAssessment.sources;
     const data: DomainCollectionResult = { domain, overview: { status: "collected", collectedAt: new Date().toISOString(), registrationDate: rdap.data?.registrationDate ?? null, expirationDate: rdap.data?.expirationDate ?? null, registrar: rdap.data?.registrar ?? null, nameservers: rdap.data?.nameservers ?? dns.ns.values }, rdap: { ...rdap, source: undefined }, dns: { ...dns }, certificates: { available: certificates.available, records: certificates.records, error: certificates.error ?? null }, website: { ...website, source: undefined }, reputation: { ...reputation, source: undefined }, associatedIps: dns.associatedIps, sources };
+    const persistedData = { ...data, sourceAssessment: sourceAssessment.assessment };
     const result = await prisma.$transaction(async (transaction) => {
-      const evidence = sources.filter((source) => source.status === "available").map((source) => ({ tenantId: input.tenantId, sourceUrl: source.url, title: `${source.name} result for ${domain}`, contentHash: hashContent(data), metadata: { source: source.name, collectedAt: source.collectedAt } }));
-      const saved = await transaction.domainIntelligenceResult.create({ data: { tenantId: input.tenantId, investigationId: investigation.id, domain, status: "COMPLETED", data: data as unknown as Prisma.InputJsonValue, sourceReferences: sources as unknown as Prisma.InputJsonValue, evidence: { create: evidence } } });
+      const evidence = sources.filter((source) => source.status === "available").map((source) => ({ tenantId: input.tenantId, sourceUrl: source.url, title: `${source.name} result for ${domain}`, contentHash: hashContent(persistedData), metadata: { source: source.name, collectedAt: source.collectedAt } }));
+      const saved = await transaction.domainIntelligenceResult.create({ data: { tenantId: input.tenantId, investigationId: investigation.id, domain, status: "COMPLETED", data: persistedData as unknown as Prisma.InputJsonValue, sourceReferences: sources as unknown as Prisma.InputJsonValue, evidence: { create: evidence } } });
       await transaction.investigation.update({ where: { id: investigation.id }, data: { status: InvestigationStatus.COMPLETED, progress: 100, completedAt: new Date(), results: { domainResultId: saved.id, findingsCreated: 0, message: "Domain intelligence collected without generating findings." } } });
       await transaction.activityLog.create({ data: { tenantId: input.tenantId, userId: input.userId, investigationId: investigation.id, action: "DOMAIN_INTELLIGENCE_COMPLETED", entityType: "DomainIntelligenceResult", entityId: saved.id, metadata: { domain, sourceCount: sources.length } } });
       return saved;

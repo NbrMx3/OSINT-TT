@@ -146,6 +146,7 @@ model Tenant {
   scimCredential    ScimCredential?
   governancePolicy  TenantGovernancePolicy?
   legalHolds        LegalHold[]
+  providerReliability ProviderReliability[]
 }
 
 model Role {
@@ -482,6 +483,27 @@ model IntelligenceSource {
   updatedAt   DateTime     @updatedAt
   tenant      Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   @@index([tenantId, status])
+}
+
+model ProviderReliability {
+  id                        String   @id @default(cuid())
+  tenantId                  String
+  providerKey               String
+  providerName              String
+  attemptCount              Int      @default(0)
+  successCount              Int      @default(0)
+  failureCount              Int      @default(0)
+  corroboratedCount         Int      @default(0)
+  corroboratingSourceCount  Int      @default(0)
+  lastSuccessAt             DateTime?
+  lastFailureAt             DateTime?
+  lastObservedAt            DateTime @default(now())
+  createdAt                 DateTime @default(now())
+  updatedAt                 DateTime @updatedAt
+  tenant                    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, providerKey])
+  @@index([tenantId, lastObservedAt])
 }
 
 model Evidence {

@@ -6,6 +6,7 @@ import { prisma } from "../config/prisma";
 import { AppError } from "../utils/appError";
 import { collectDomainReputation } from "./domain.service";
 import { fetchPublicUrl, normalizeWebsiteUrl, sanitizeUrlForStorage, type PublicHttpResponse } from "./website-fetch.service";
+import { assessProviderSources } from "./providerReliability.service";
 
 type SourceStatus = "available" | "unavailable";
 export interface WebsiteSourceReference { name: string; url: string; status: SourceStatus; collectedAt: string; detail?: string; }
@@ -26,7 +27,9 @@ export async function investigateWebsite(input: { url: string; tenantId: string;
   if (investigation.ownerId !== input.userId && input.role !== RoleName.ADMINISTRATOR) throw new AppError(403, "You can only add results to investigations you own", "INVESTIGATION_OWNERSHIP_REQUIRED");
   await prisma.investigation.update({ where: { id: investigation.id }, data: { status: InvestigationStatus.RUNNING, progress: 10, startedAt: new Date(), failureReason: null } });
   try {
-    const data = await collectWebsiteSnapshot(url, input.tenantId);
+    const collected = await collectWebsiteSnapshot(url, input.tenantId);
+    const sourceAssessment = await assessProviderSources(input.tenantId, collected.sources);
+    const data = { ...collected, sources: sourceAssessment.sources, sourceAssessment: sourceAssessment.assessment };
     const contentHash = crypto.createHash("sha256").update(JSON.stringify(data)).digest("hex");
     const evidence = data.sources.filter((source) => source.status === "available" && source.url).map((source) => ({ tenantId: input.tenantId, sourceUrl: source.url, title: `${source.name} for ${storedUrl}`, contentHash, metadata: { source: source.name, collectedAt: source.collectedAt } }));
     const result = await prisma.$transaction(async (transaction) => {

@@ -6,6 +6,7 @@ import { AppError } from "../utils/appError";
 import { collectRdap } from "./rdap.service";
 import { collectEmailDns } from "./email-dns.service";
 import { getProviderConfiguration, getProviderSecret } from "./provider-configuration.service";
+import { assessProviderSources } from "./providerReliability.service";
 
 type SourceStatus = "available" | "unavailable" | "not_requested" | "manual";
 export interface EmailSourceReference { name: string; url: string; status: SourceStatus; collectedAt: string; detail?: string; }
@@ -38,13 +39,23 @@ export async function investigateEmail(input: { email: string; tenantId: string;
       collectEmailDns(domain), collectRdap(domain), checkBreachExposure(email, input.checkBreachExposure, input.tenantId), searchPublicEmailReferences(email, input.searchPublicReferences),
     ]);
     const collectedAt = new Date().toISOString();
-    const sources: EmailSourceReference[] = [
+    const rawSources: EmailSourceReference[] = [
       { name: "System DNS resolver", url: "", status: dns.mx.available || dns.spf.available || dns.dmarc.available || dns.dkim.available ? "available" : "unavailable", collectedAt, detail: "DNS data queried through the server's configured recursive resolver." },
       registration.source,
       breachExposure.source,
       publicReferences.source,
     ];
-    const data = { email, domain, collectedAt, dns, registration: { available: registration.available, data: registration.data, error: registration.error ?? null }, breachExposure: { checked: breachExposure.checked, available: breachExposure.available, breaches: breachExposure.breaches, error: breachExposure.error ?? null }, publicReferences: { checked: publicReferences.checked, available: publicReferences.available, references: publicReferences.references, error: publicReferences.error ?? null }, sources };
+    const sourceAssessment = await assessProviderSources(input.tenantId, rawSources, {
+      "system-dns-resolver": [
+        ...dns.mx.values.map((record) => record.exchange),
+        ...dns.spf.analysis.mechanisms,
+        ...dns.dmarc.values,
+        ...dns.dkim.values.map((record) => record.record),
+      ],
+      rdap: Array.isArray(registration.data?.nameservers) ? registration.data.nameservers : [],
+    });
+    const sources = sourceAssessment.sources;
+    const data = { email, domain, collectedAt, dns, registration: { available: registration.available, data: registration.data, error: registration.error ?? null }, breachExposure: { checked: breachExposure.checked, available: breachExposure.available, breaches: breachExposure.breaches, error: breachExposure.error ?? null }, publicReferences: { checked: publicReferences.checked, available: publicReferences.available, references: publicReferences.references, error: publicReferences.error ?? null }, sources, sourceAssessment: sourceAssessment.assessment };
     const contentHash = crypto.createHash("sha256").update(JSON.stringify(data)).digest("hex");
     const evidence = sources.filter((source) => source.status === "available" && source.url).map((source) => ({ tenantId: input.tenantId, sourceUrl: source.url, title: `${source.name} result for ${email}`, contentHash, metadata: { source: source.name, collectedAt: source.collectedAt } }));
     const result = await prisma.$transaction(async (transaction) => {

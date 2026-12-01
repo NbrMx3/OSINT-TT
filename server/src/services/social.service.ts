@@ -5,6 +5,7 @@ import { AppError } from "../utils/appError";
 import { collectGithubProfile, collectRedditProfile } from "./username.service";
 import { getProviderConfiguration, getProviderSecret } from "./provider-configuration.service";
 import { getGovernancePolicy } from "./governanceService";
+import { assessProviderSources } from "./providerReliability.service";
 
 type Platform = "github" | "reddit" | "youtube";
 type SourceStatus = "available" | "unavailable" | "not_requested";
@@ -41,13 +42,24 @@ export async function investigateSocial(input: { username: string; platforms: Pl
       input.platforms.includes("youtube") ? collectYoutube(username, input.tenantId) : notRequested("YouTube Data API"),
     ]);
     const collectedAt = new Date().toISOString();
-    const sources = [github.source, reddit.source, youtube.source];
+    const rawSources = [github.source, reddit.source, youtube.source];
+    const profileLinks = (profiles: PublicProfile[]) => profiles.flatMap((profile) => [
+      profile.metadata.website,
+      profile.metadata.blog,
+      profile.metadata.externalUrl,
+    ].filter((value): value is string => typeof value === "string" && value.trim().length > 0));
+    const sourceAssessment = await assessProviderSources(input.tenantId, rawSources, {
+      "github-public-profile-api": profileLinks(github.profiles),
+      "reddit-public-profile-api": profileLinks(reddit.profiles),
+      "youtube-data-api": profileLinks(youtube.profiles),
+    });
+    const sources = sourceAssessment.sources;
     const profiles = [...github.profiles, ...reddit.profiles, ...youtube.profiles];
     const contentReferences = [...github.contentReferences, ...reddit.contentReferences, ...youtube.contentReferences];
     const policy = await getGovernancePolicy(input.tenantId);
     const expiresAt = new Date(Date.now() + policy.dataRetentionDays * 24 * 60 * 60 * 1000);
     const data = {
-      username, collectedAt, expiresAt: expiresAt.toISOString(), profiles, contentReferences, sources,
+      username, collectedAt, expiresAt: expiresAt.toISOString(), profiles, contentReferences, sources, sourceAssessment: sourceAssessment.assessment,
       confidenceNote: "Confidence describes only the public handle match returned by that platform. Matching handles do not establish that profiles belong to the same person.",
       retentionNote: `Provider data is retained for up to ${policy.dataRetentionDays} days and then automatically deleted.`,
     };

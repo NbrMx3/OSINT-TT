@@ -2,6 +2,7 @@ import { JobStatus } from "@prisma/client";
 import { prisma } from "../config/prisma";
 import { verifyDatabaseConnection } from "../config/database";
 import { getInvestigationQueueHealth } from "./investigationJobService";
+import { listProviderReliability } from "./providerReliability.service";
 
 function record(value: unknown): Record<string, unknown> { return typeof value === "object" && value !== null ? value as Record<string, unknown> : {}; }
 
@@ -9,8 +10,9 @@ export async function getSystemHealth(tenantId: string) {
   let database: "connected" | "degraded" = "connected";
   try { await verifyDatabaseConnection(); } catch { database = "degraded"; }
 
-  const [providers, queuedJobs, runningJobs, failedJobs, recentRequests, recentActivity, queueHealth] = await Promise.all([
+  const [providers, sourceReliability, queuedJobs, runningJobs, failedJobs, recentRequests, recentActivity, queueHealth] = await Promise.all([
     prisma.intelligenceSource.findMany({ where: { tenantId }, select: { id: true, name: true, type: true, status: true, lastSyncAt: true, updatedAt: true }, orderBy: { updatedAt: "desc" } }),
+    listProviderReliability(tenantId),
     prisma.investigationJob.count({ where: { investigation: { tenantId }, status: JobStatus.QUEUED } }),
     prisma.investigationJob.count({ where: { investigation: { tenantId }, status: JobStatus.RUNNING } }),
     prisma.investigationJob.findMany({ where: { investigation: { tenantId }, status: JobStatus.FAILED }, select: { id: true, investigationId: true, errorMessage: true, completedAt: true }, orderBy: { completedAt: "desc" }, take: 25 }),
@@ -49,6 +51,7 @@ export async function getSystemHealth(tenantId: string) {
     database: { status: database, latencyMs: Math.round(percentile(0.5)), queueWriteHealthy: database === "connected" },
     queue: { ...queueHealth, queued: queuedJobs, running: runningJobs, failed: failedJobs.length, depth: queuedJobs + runningJobs },
     providers: providers.map((provider) => ({ id: provider.id, name: provider.name, type: provider.type, status: provider.status.toLowerCase(), lastSyncAt: provider.lastSyncAt?.toISOString() ?? null })),
+    sourceReliability,
     api: { p50LatencyMs: Math.round(percentile(0.5)), p95LatencyMs: Math.round(percentile(0.95)), requestCount: recentRequests.length, errorCount: [...errorBuckets.values()].reduce((sum, value) => sum + value, 0), rateLimitUsagePercent: rateLimitUsage, rateLimitUsed, rateLimitLimit, rateLimitRemaining },
     failedJobs: failedJobs.map((job) => ({ id: job.id, investigationId: job.investigationId, errorMessage: job.errorMessage, completedAt: job.completedAt?.toISOString() ?? null })),
     errorTrends: [...errorBuckets.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([hour, count]) => ({ hour, count })),
