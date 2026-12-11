@@ -3,9 +3,10 @@ import { Link } from "react-router-dom";
 import {
   ArrowDown, ArrowRight, ArrowUpRight, AtSign, BadgeCheck, Braces,
   ChevronRight, CircleDot, Database, FileText, Globe2, LockKeyhole,
-  Mail, Menu, Network, Radar, Search, ShieldCheck, Sparkles, Target,
+  Mail, Menu, Network, Search, ShieldCheck, Sparkles, Target,
   Wifi, X,
 } from "lucide-react";
+import { BrandMark } from "../components/BrandMark";
 import "./LandingPage.css";
 
 const modules = [
@@ -32,7 +33,7 @@ function LandingPage() {
     <header className="landing-nav">
       <div className="landing-nav-inner">
         <a className="landing-brand" href="#top" aria-label="OSINT-X home" onClick={closeMenu}>
-          <span className="landing-brand-mark"><Radar size={20} /></span>
+          <span className="landing-brand-mark"><BrandMark className="h-6 w-6" /></span>
           <span>OSINT<span className="brand-cyan">-X</span></span>
         </a>
         <button className="landing-menu-toggle" aria-label={menuOpen ? "Close navigation" : "Open navigation"} aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>
@@ -95,7 +96,7 @@ function LandingPage() {
       <section className="landing-cta"><div className="cta-orbit" aria-hidden="true" /><div><p className="section-kicker">Build a clearer picture</p><h2>Turn public information<br /><span>into intelligence.</span></h2><p>Start exploring a unified environment for open-source intelligence and digital investigations.</p><div className="landing-hero-actions"><Link className="landing-button landing-button-primary landing-button-large" to="/register">Get started <ArrowRight size={16} /></Link><a className="landing-button landing-button-secondary landing-button-large" href="#modules">Explore features <ArrowDown size={15} /></a></div></div></section>
     </main>
 
-    <footer className="landing-footer"><div className="footer-main"><div className="footer-brand-block"><a className="landing-brand" href="#top"><span className="landing-brand-mark"><Radar size={19} /></span><span>OSINT<span className="brand-cyan">-X</span></span></a><p>A focused workspace for collecting, connecting and reporting open-source intelligence.</p></div><div className="footer-column"><h3>Platform</h3><a href="#features">Capabilities</a><a href="#modules">Intelligence modules</a><a href="#workflow">How it works</a><Link to="/register">Create workspace</Link></div><div className="footer-column"><h3>Workspace</h3><Link to="/login">Sign in</Link><Link to="/register">Get started</Link><Link to="/graph">Relationship mapping</Link><Link to="/reports">Reporting</Link></div><div className="footer-note"><span className="footer-status"><span /> Platform workspace</span><p>Use responsibly. Results reflect available sources and should be assessed in context.</p></div></div><div className="footer-bottom"><span>© {new Date().getFullYear()} OSINT-X</span><span>Open-source intelligence, with context.</span></div></footer>
+    <footer className="landing-footer"><div className="footer-main"><div className="footer-brand-block"><a className="landing-brand" href="#top"><span className="landing-brand-mark"><BrandMark className="h-6 w-6" /></span><span>OSINT<span className="brand-cyan">-X</span></span></a><p>A focused workspace for collecting, connecting and reporting open-source intelligence.</p></div><div className="footer-column"><h3>Platform</h3><a href="#features">Capabilities</a><a href="#modules">Intelligence modules</a><a href="#workflow">How it works</a><Link to="/register">Create workspace</Link></div><div className="footer-column"><h3>Workspace</h3><Link to="/login">Sign in</Link><Link to="/register">Get started</Link><Link to="/graph">Relationship mapping</Link><Link to="/reports">Reporting</Link></div><div className="footer-note"><span className="footer-status"><span /> Platform workspace</span><p>Use responsibly. Results reflect available sources and should be assessed in context.</p></div></div><div className="footer-bottom"><span>© {new Date().getFullYear()} OSINT-X</span><span>Open-source intelligence, with context.</span></div></footer>
   </div>;
 }
 
